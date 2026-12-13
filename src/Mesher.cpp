@@ -1513,8 +1513,8 @@ namespace Clobscode
 
                     //compute minAngle and maxAngle (only for elements on the surface)
                     unsigned int np=sub_ele_new_idxs.size(); //nb points of the element
-                    double minAngle=std::numeric_limits<double>::max();
-                    double maxAngle=std::numeric_limits<double>::min();
+                    double minAngle=180; //std::numeric_limits<double>::max();
+                    double maxAngle=0; //std::numeric_limits<double>::min();
                     if (Quadrants[i].isSurface()) {
                         for (unsigned int k=0; k<np; ++k) {
 
@@ -1546,7 +1546,9 @@ namespace Clobscode
         mesh->setAnglesTriHistogram(out_els_angle_tri_histogram);
         mesh->setAnglesQuadHistogram(out_els_angle_quad_histogram);
         mesh->setSurfState(out_els_surf);
-        mesh->setDebugging(out_els_deb);
+        // if not all zeros
+        if (! std::all_of(out_els_deb.cbegin(), out_els_deb.cend(), [](short int x) { return x == 0; }))
+            mesh->setDebugging(out_els_deb);
         
         auto end_time = chrono::high_resolution_clock::now();
         cout << "    * SaveOutputMesh in "
