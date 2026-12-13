@@ -130,6 +130,8 @@ namespace Clobscode
         // Background grid (-G): n square cells across the shorter side of
         // the input bounding box. 0 keeps the legacy root grid.
         virtual void setRootCells(unsigned int n) { mRootCells = n; }
+        // Coarsening (-C): merge 4 kept sibling cells into their parent.
+        virtual void setCoarsen(bool c) { mCoarsen = c; }
 
 	protected:
         
@@ -377,6 +379,15 @@ namespace Clobscode
         // archipelago step removes the preserved exterior cells.
         void dropExteriorCells();
 
+        // Merge every 4 kept sibling cells into their parent (repeatedly)
+        // while the quadtree stays one-irregular. Only for TUSQH -V
+        // without -J/-U, after dropExteriorCells(): all remaining cells
+        // are kept, so the covered region does not change.
+        void coarsenKeptCells();
+
+        // Rebuild MapEdges and the node->element links from Quadrants.
+        void rebuildEdgesAndLinks();
+
         virtual void detectFeatureQuadrants(Polyline &input);
 		
         virtual void linkElementsToNodes();
@@ -429,6 +440,7 @@ namespace Clobscode
         double mVfThreshold = -1.0;
         bool mUniformGrid = false;
         unsigned int mRootCells = 0;
+        bool mCoarsen = false;
 
         // Per-edge sub-cell volume fraction. Kept in a side map to
         // avoid disturbing the on-disk format of EdgeInfo (used by

@@ -24,6 +24,7 @@
  **/
 
 #include "Mesher.h"
+#include <tuple>
 #include <math.h>
 #include <iomanip>
 #include <queue>
@@ -114,6 +115,9 @@ namespace Clobscode
         // here (with -V this is the paper's volume-fraction threshold).
         if (useTusqh && !useSubgrid) {
             dropExteriorCells();
+            if (mCoarsen && mVfThreshold >= 0.0 && !mUniformGrid) {
+                coarsenKeptCells();
+            }
         }
 
         // TUSQH §3.3 sub-cell volume fractions + §3.4 archipelago resolution.
@@ -334,6 +338,9 @@ namespace Clobscode
         // here (with -V this is the paper's volume-fraction threshold).
         if (useTusqh && !useSubgrid) {
             dropExteriorCells();
+            if (mCoarsen && mVfThreshold >= 0.0 && !mUniformGrid) {
+                coarsenKeptCells();
+            }
         }
 
         // TUSQH §3.3 sub-cell volume fractions + §3.4 archipelago resolution.
@@ -3594,10 +3601,20 @@ namespace Clobscode
             if (isInteriorCell(q)) kept.push_back(q);
         }
         const size_t dropped = Quadrants.size() - kept.size();
+        Quadrants = std::move(kept);
+        rebuildEdgesAndLinks();
+        cout << "    * dropExteriorCells: dropped " << dropped
+             << " exterior cells, kept " << Quadrants.size() << "\n";
+    }
 
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    void Mesher::rebuildEdgesAndLinks()
+    {
         map<QuadEdge, EdgeInfo> newMapEdges;
-        for (unsigned int newIdx = 0; newIdx < kept.size(); ++newIdx) {
-            const auto &pi = kept[newIdx].getPointIndex();
+        for (unsigned int newIdx = 0; newIdx < Quadrants.size(); ++newIdx) {
+            const auto &pi = Quadrants[newIdx].getPointIndex();
             for (unsigned int e = 0; e < pi.size(); ++e) {
                 QuadEdge ke(pi[e], pi[(e + 1) % pi.size()], true);
                 auto it = newMapEdges.find(ke);
@@ -3610,7 +3627,6 @@ namespace Clobscode
             }
         }
         MapEdges = std::move(newMapEdges);
-        Quadrants = std::move(kept);
 
         for (auto &v : points) v.clearElements();
         for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
@@ -3618,8 +3634,178 @@ namespace Clobscode
                 if (vIdx < points.size()) points[vIdx].addElement(qi);
             }
         }
-        cout << "    * dropExteriorCells: dropped " << dropped
-             << " exterior cells, kept " << Quadrants.size() << "\n";
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    // Every cell left after dropExteriorCells() is part of the mesh, so
+    // replacing 4 kept siblings by their parent covers exactly the same
+    // region (and keeps its topology). A merge is done only if no
+    // neighbour finer than the children touches the parent's boundary,
+    // so the quadtree stays one-irregular. Repeats until nothing merges.
+    void Mesher::coarsenKeptCells()
+    {
+        auto start_time = chrono::high_resolution_clock::now();
+        if (Quadrants.empty() || points.empty()) return;
+
+        // Integer lattice at the finest level present, anchored at the
+        // root grid origin (the minimum over all mesh points).
+        unsigned short maxL = 0;
+        for (const auto &q : Quadrants) maxL = std::max(maxL, q.getRefinementLevel());
+        double ox = points[0].getPoint()[0], oy = points[0].getPoint()[1];
+        for (const auto &p : points) {
+            ox = std::min(ox, p.getPoint()[0]);
+            oy = std::min(oy, p.getPoint()[1]);
+        }
+        double h = -1.0;
+        for (const auto &q : Quadrants) {
+            if (q.getRefinementLevel() != maxL) continue;
+            double x0 = 1e300, x1 = -1e300;
+            for (unsigned int v : q.getPointIndex()) {
+                x0 = std::min(x0, points[v].getPoint()[0]);
+                x1 = std::max(x1, points[v].getPoint()[0]);
+            }
+            h = x1 - x0;
+            break;
+        }
+        if (h <= 0.0) return;
+
+        typedef long long ll;
+        auto lat = [&](unsigned int v, ll &I, ll &J) {
+            I = std::llround((points[v].getPoint()[0] - ox) / h);
+            J = std::llround((points[v].getPoint()[1] - oy) / h);
+        };
+        auto lowerLeft = [&](const Quadrant &q, ll &I, ll &J) {
+            I = J = std::numeric_limits<ll>::max();
+            for (unsigned int v : q.getPointIndex()) {
+                ll a, b; lat(v, a, b);
+                I = std::min(I, a); J = std::min(J, b);
+            }
+        };
+
+        const size_t before = Quadrants.size();
+        unsigned int passes = 0;
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            ++passes;
+
+            // Cell lookup and corner positions on every grid line.
+            map<std::tuple<unsigned short, ll, ll>, unsigned int> cellAt;
+            map<ll, set<ll>> onRow, onCol;   // y=J -> {I}, x=I -> {J}
+            for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                const Quadrant &q = Quadrants[qi];
+                ll I, J; lowerLeft(q, I, J);
+                cellAt[std::make_tuple(q.getRefinementLevel(), I, J)] = qi;
+                for (unsigned int v : q.getPointIndex()) {
+                    ll a, b; lat(v, a, b);
+                    onRow[b].insert(a);
+                    onCol[a].insert(b);
+                }
+            }
+            // Is there a corner strictly between lo and hi on that line?
+            auto cornerInside = [](map<ll, set<ll>> &lines, ll line, ll lo, ll hi) {
+                auto it = lines.find(line);
+                if (it == lines.end()) return false;
+                auto c = it->second.upper_bound(lo);
+                return c != it->second.end() && *c < hi;
+            };
+
+            vector<bool> gone(Quadrants.size(), false);
+            vector<Quadrant> parents;
+            for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                const Quadrant &q = Quadrants[qi];
+                unsigned short L = q.getRefinementLevel();
+                if (L == 0 || gone[qi]) continue;
+                ll s = 1LL << (maxL - L);
+                ll I, J; lowerLeft(q, I, J);
+                if (I % (2 * s) != 0 || J % (2 * s) != 0) continue;
+
+                unsigned int sib[4] = {qi, 0, 0, 0};
+                const ll off[4][2] = {{0, 0}, {s, 0}, {0, s}, {s, s}};
+                bool all = true;
+                for (int k = 1; k < 4 && all; ++k) {
+                    auto it = cellAt.find(std::make_tuple(L, I + off[k][0], J + off[k][1]));
+                    if (it == cellAt.end() || gone[it->second]) all = false;
+                    else sib[k] = it->second;
+                }
+                if (!all) continue;
+
+                // One-irregular: no corner strictly inside any child
+                // edge on the parent's boundary.
+                bool finer = false;
+                for (int k = 0; k < 2 && !finer; ++k) {
+                    ll a = I + k * s, b = a + s;
+                    ll c = J + k * s, d = c + s;
+                    finer = cornerInside(onRow, J, a, b) ||
+                            cornerInside(onRow, J + 2 * s, a, b) ||
+                            cornerInside(onCol, I, c, d) ||
+                            cornerInside(onCol, I + 2 * s, c, d);
+                }
+                if (finer) continue;
+
+                // Parent corner k is the k-th corner of the child that
+                // lies in the same direction (children share the order).
+                vector<unsigned int> pi(4);
+                for (unsigned int k = 0; k < 4; ++k) {
+                    for (int c = 0; c < 4; ++c) {
+                        ll a, b;
+                        lat(Quadrants[sib[c]].getPointIndex()[k], a, b);
+                        if ((a == I || a == I + 2 * s) && (b == J || b == J + 2 * s)) {
+                            pi[k] = Quadrants[sib[c]].getPointIndex()[k];
+                            break;
+                        }
+                    }
+                }
+
+                Quadrant p(pi, L - 1, q.getIndex());
+                p.setOrigin(q.getOrigin());
+                vector<double> vfs;
+                list<unsigned int> edges, feats;
+                bool allIn = true, allOut = true, surf = false;
+                for (int c = 0; c < 4; ++c) {
+                    const Quadrant &ch = Quadrants[sib[c]];
+                    vfs.push_back(ch.getVolumeFraction());
+                    edges.insert(edges.end(), ch.getIntersectedEdges().begin(),
+                                 ch.getIntersectedEdges().end());
+                    feats.insert(feats.end(), ch.getIntersectedFeatures().begin(),
+                                 ch.getIntersectedFeatures().end());
+                    allIn = allIn && ch.getWindingState() == WindingState::AllInside;
+                    allOut = allOut && ch.getWindingState() == WindingState::AllOutside;
+                    surf = surf || ch.isSurface();
+                    gone[sib[c]] = true;
+                }
+                p.computeVolumeFraction(vfs);
+                p.setWindingState(allIn ? WindingState::AllInside
+                                  : allOut ? WindingState::AllOutside
+                                           : WindingState::Mixed);
+                edges.sort(); edges.unique();
+                feats.sort(); feats.unique();
+                p.setIntersectedEdges(edges);
+                p.setIntersectedFeatures(feats);
+                if (surf) p.setSurface();
+                parents.push_back(p);
+                merged = true;
+            }
+
+            if (merged) {
+                vector<Quadrant> next;
+                next.reserve(Quadrants.size());
+                for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                    if (!gone[qi]) next.push_back(Quadrants[qi]);
+                }
+                for (auto &p : parents) next.push_back(p);
+                Quadrants = std::move(next);
+            }
+        }
+        rebuildEdgesAndLinks();
+
+        auto end_time = chrono::high_resolution_clock::now();
+        cout << "    * coarsenKeptCells: " << before << " -> " << Quadrants.size()
+             << " cells in " << passes << " pass(es), "
+             << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
+             << " ms\n";
     }
 
     //--------------------------------------------------------------------------------

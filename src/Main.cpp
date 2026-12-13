@@ -135,6 +135,9 @@ void endMsg(){
     cerr << "    -G n Background grid with n square cells across the shorter\n";
     cerr << "       side of the input bounding box (default: 1 cell, then\n";
     cerr << "       2^a after -a levels). With -U -a 0 this gives any grid size.\n";
+    cerr << "    -C With -T -V (adaptive, no -U/-J): after thresholding, merge\n";
+    cerr << "       every 4 kept sibling cells into their parent while the\n";
+    cerr << "       quadtree stays one-irregular. The region is unchanged.\n";
     cerr << "    -h activate persistent homology proyect\n";
     // ------- Fin modificacion --------
 }
@@ -276,6 +279,7 @@ int main(int argc,char** argv){
     double vfThreshold = -1.0;
     bool uniformGrid = false;
     unsigned int rootCells = 0;
+    bool coarsen = false;
     bool joinThresholdGiven = false;
     bool sampleSizeGiven = false;
     // ----- Modificado por Joaquin Fierro --------------
@@ -315,6 +319,7 @@ int main(int argc,char** argv){
             case 'E':
             case 'J':
             case 'U':
+            case 'C':
                 inout = true;
                 break;
             default:
@@ -401,6 +406,9 @@ int main(int argc,char** argv){
                 break;
             case 'U':
                 uniformGrid = true;
+                break;
+            case 'C':
+                coarsen = true;
                 break;
             case 'G':
                 rootCells = (unsigned int)std::max(0, atoi(argv[i+1]));
@@ -635,6 +643,7 @@ int main(int argc,char** argv){
     mesher.setVolumeFractionThreshold(useTusqh ? vfThreshold : -1.0);
     mesher.setUniformGrid(useTusqh && uniformGrid);
     mesher.setRootCells(rootCells);
+    mesher.setCoarsen(useTusqh && coarsen);
     
     //Boundary: add in first position a Region dedicated to handle correctly the boundary
     //see if force rotation enable
