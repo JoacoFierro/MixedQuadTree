@@ -67,14 +67,18 @@ namespace Clobscode
         
         vector<unsigned int> qpts = q->getPointIndex();
         
-        auto e1 = MapEdges.find(QuadEdge (qpts[0], qpts[1]));
-        e1->second[1] = std::numeric_limits<unsigned int>::max();
-        auto e2 = MapEdges.find(QuadEdge (qpts[1], qpts[2]));
-        e2->second[1] = std::numeric_limits<unsigned int>::max();
-        auto e3 = MapEdges.find(QuadEdge (qpts[2], qpts[3]));
-        e3->second[2] = std::numeric_limits<unsigned int>::max();
-        auto e4 = MapEdges.find(QuadEdge (qpts[3], qpts[0]));
-        e4->second[2] = std::numeric_limits<unsigned int>::max();
+        // An edge may be missing from the map (e.g. the background grid
+        // used by -h); writing through end() would corrupt memory.
+        auto clear = [&MapEdges](unsigned int a, unsigned int b, unsigned int side) {
+            auto e = MapEdges.find(QuadEdge (a, b));
+            if (e != MapEdges.end()) {
+                e->second[side] = std::numeric_limits<unsigned int>::max();
+            }
+        };
+        clear(qpts[0], qpts[1], 1);
+        clear(qpts[1], qpts[2], 1);
+        clear(qpts[2], qpts[3], 2);
+        clear(qpts[3], qpts[0], 2);
     }
     
     void EdgeVisitor::getEdge(const Quadrant *q, unsigned int idx, QuadEdge &e) {
