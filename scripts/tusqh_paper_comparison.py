@@ -49,12 +49,37 @@ def betti(pts, cells):
     key = {}
     rep = [key.setdefault((round(x, 9), round(y, 9)), len(key)) for x, y in pts]
     cells = [[rep[v] for v in c] for c in cells]
+    # Quadtree meshes have hanging nodes: a vertex of a small cell may lie
+    # in the middle of a side of a big neighbour. Split every cell side at
+    # the vertices lying on it, so that V - E + F counts the true complex.
+    verts = {v for c in cells for v in c}
+    coord = {}
+    for i, (x, y) in enumerate(pts):
+        coord.setdefault(rep[i], (round(x, 9), round(y, 9)))
+    on_x, on_y = defaultdict(list), defaultdict(list)   # vertical / horizontal lines
+    for v in verts:
+        x, y = coord[v]
+        on_x[x].append((y, v))
+        on_y[y].append((x, v))
+    for d in (on_x, on_y):
+        for k in d:
+            d[k].sort()
+    from bisect import bisect_left, bisect_right
     edges = set()
     for c in cells:
         for k in range(len(c)):
             a, b = c[k], c[(k + 1) % len(c)]
-            edges.add((min(a, b), max(a, b)))
-    verts = {v for c in cells for v in c}
+            (xa, ya), (xb, yb) = coord[a], coord[b]
+            if xa == xb:
+                line, lo, hi = on_x[xa], min(ya, yb), max(ya, yb)
+            elif ya == yb:
+                line, lo, hi = on_y[ya], min(xa, xb), max(xa, xb)
+            else:
+                edges.add((min(a, b), max(a, b)))
+                continue
+            chain = [v for _, v in line[bisect_left(line, (lo, -1)):bisect_right(line, (hi, len(pts) + 1))]]
+            for p, q in zip(chain, chain[1:]):
+                edges.add((min(p, q), max(p, q)))
     parent = {v: v for v in verts}
 
     def find(a):

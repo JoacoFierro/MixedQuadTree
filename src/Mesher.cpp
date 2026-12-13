@@ -2154,14 +2154,22 @@ namespace Clobscode
                         new_candidates.push_back(o);
                     }
                 } else {
-                    // TUSQH refinement of a boundary cell. Children are
-                    // queued without re-running the IntersectionsVisitor:
-                    // the next iteration will classify them again from
+                    // TUSQH refinement of a boundary cell. The next
+                    // iteration classifies the children again from
                     // scratch (their winding numbers may now be
-                    // unambiguous).
+                    // unambiguous). With -E the children also need their
+                    // own intersected edges (a subset of the parent's),
+                    // otherwise the edge criterion only acts once.
                     for (unsigned int j = 0; j < split_elements.size(); j++) {
                         Quadrant o(split_elements[j], qrl+1, new_q_idx++);
                         o.setOrigin(QuadrantOrigin::TusqhSplit);
+                        if (refineOnEdgeIntersect) {
+                            IntersectionsVisitor civ(true);
+                            civ.setPolyline(input);
+                            civ.setEdges(inter_edges);
+                            civ.setCoords(clipping_coords[j]);
+                            o.accept(&civ);
+                        }
                         new_candidates.push_back(o);
                     }
                 }
@@ -2214,6 +2222,19 @@ namespace Clobscode
                         for (unsigned int j = 0; j < split_elements.size(); j++) {
                             Quadrant o(split_elements[j], qrl+1, new_q_idx++);
                             o.setOrigin(QuadrantOrigin::TusqhBalance);
+                            if (refineOnEdgeIntersect) {
+                                // -E: a balance child that still crosses
+                                // the input must keep being refined, so
+                                // it goes back to the candidates.
+                                IntersectionsVisitor civ(true);
+                                civ.setPolyline(input);
+                                civ.setEdges(inter_edges);
+                                civ.setCoords(clipping_coords[j]);
+                                if (o.accept(&civ)) {
+                                    new_candidates.push_back(o);
+                                    continue;
+                                }
+                            }
                             needs_classification.push_back(o.getIndex());
                             idx_pos_map[o.getIndex()] = processed.size();
                             processed.push_back(o);
