@@ -119,11 +119,12 @@ void endMsg(){
     cerr << "       interior and may be used as bridges between components.\n";
     cerr << "    -L Minimum number of leaf quads for a connected component\n";
     cerr << "       to survive the archipelago resolver (default 5).\n";
-    cerr << "    -P mode  Activate pinch detection (paper TUSQH §3.4):\n";
-    cerr << "           0 = off (default, legacy behaviour),\n";
-    cerr << "           1 = on (regular 2x2 vertices only, no hanging nodes),\n";
-    cerr << "           2 = on (regular + hanging nodes, full paper-faithful).\n";
-    cerr << "       Only meaningful with -J (uses sub-cell VF at vertices).\n";
+    cerr << "    -P mode  Pinch resolution (paper TUSQH 3.4), with -J:\n";
+    cerr << "           0 = off (default),\n";
+    cerr << "           1/2 = on: two diagonal cells of the same size meeting only\n";
+    cerr << "           at a vertex are separated (vertex sub-cell VF < -F) or\n";
+    cerr << "           connected (>= -F) with the one-to-five split. Pinches\n";
+    cerr << "           next to finer cells are skipped (and reported).\n";
     // ----- Modificado por Joaquin Fierro --------------
     cerr << "    -V t Tusqh volume-fraction threshold in [0,1]: keep the cells\n";
     cerr << "       whose volume fraction (average of generalized winding\n";
@@ -644,6 +645,7 @@ int main(int argc,char** argv){
     mesher.setUniformGrid(useTusqh && uniformGrid);
     mesher.setRootCells(rootCells);
     mesher.setCoarsen(useTusqh && coarsen);
+    mesher.setPinchMode(useSubgrid ? pinchDetectionMode : 0);
     
     //Boundary: add in first position a Region dedicated to handle correctly the boundary
     //see if force rotation enable

@@ -130,6 +130,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, omaxrl, Aliasing);
+            if (mPinchMode > 0) {
+                resolvePinches(subgridJoinThreshold);
+            }
         }
 
         //Save the Octant mesh for further refinement.
@@ -167,7 +170,7 @@ namespace Clobscode
         // alone decides which cells form the mesh (paper Fig. 7): do not
         // move nodes onto the input nor re-decide cells with the legacy
         // inside test, which would undo dropExteriorCells().
-        const bool vfDecides = useTusqh && mVfThreshold >= 0.0 && !useSubgrid;
+        const bool vfDecides = useTusqh && mVfThreshold >= 0.0;
         if (!vfDecides) {
             projectCloseToBoundaryNodes(input);
         }
@@ -374,6 +377,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, rl, Aliasing);
+            if (mPinchMode > 0) {
+                resolvePinches(subgridJoinThreshold);
+            }
         }
 
         Services::WriteQuadtreeMesh(name,points,Quadrants,MapEdges,gt);
@@ -411,7 +417,7 @@ namespace Clobscode
         // alone decides which cells form the mesh (paper Fig. 7): do not
         // move nodes onto the input nor re-decide cells with the legacy
         // inside test, which would undo dropExteriorCells().
-        const bool vfDecides = useTusqh && mVfThreshold >= 0.0 && !useSubgrid;
+        const bool vfDecides = useTusqh && mVfThreshold >= 0.0;
         if (!vfDecides) {
             projectCloseToBoundaryNodes(input);
         }
@@ -3634,6 +3640,207 @@ namespace Clobscode
                 if (vIdx < points.size()) points[vIdx].addElement(qi);
             }
         }
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    void Mesher::resolvePinches(double joinThreshold)
+    {
+        auto start_time = chrono::high_resolution_clock::now();
+        if (Quadrants.empty()) return;
+        typedef long long ll;
+
+        // Geometry of each kept cell: lower-left corner and side.
+        struct Box { double x0, y0, h; };
+        vector<Box> box(Quadrants.size());
+        double hmin = std::numeric_limits<double>::max();
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            double x0 = 1e300, y0 = 1e300, x1 = -1e300;
+            for (unsigned int v : Quadrants[qi].getPointIndex()) {
+                const Point3D &p = points[v].getPoint();
+                x0 = std::min(x0, p[0]); y0 = std::min(y0, p[1]);
+                x1 = std::max(x1, p[0]);
+            }
+            box[qi] = {x0, y0, x1 - x0};
+            hmin = std::min(hmin, x1 - x0);
+        }
+        const double eps = hmin * 1e-6;
+        auto key = [&](double x, double y) {
+            return std::make_pair(std::llround(x / eps), std::llround(y / eps));
+        };
+        map<pair<ll, ll>, unsigned int> pointAt;
+        for (unsigned int i = 0; i < points.size(); ++i) {
+            pointAt[key(points[i].getPoint()[0], points[i].getPoint()[1])] = i;
+        }
+        auto pointIndex = [&](double x, double y) {
+            auto k = key(x, y);
+            auto it = pointAt.find(k);
+            if (it != pointAt.end()) return it->second;
+            points.push_back(MeshPoint(Point3D(x, y, 0.0)));
+            pointAt[k] = points.size() - 1;
+            return (unsigned int)(points.size() - 1);
+        };
+        // Does any kept cell overlap the open square [x0,x0+h]x[y0,y0+h]?
+        auto occupied = [&](double x0, double y0, double h) {
+            for (const Box &b : box) {
+                if (b.x0 < x0 + h - eps && x0 < b.x0 + b.h - eps &&
+                    b.y0 < y0 + h - eps && y0 < b.y0 + b.h - eps) return true;
+            }
+            return false;
+        };
+
+        // Kept cells incident to each vertex (as a corner).
+        map<unsigned int, vector<unsigned int>> corners;
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            for (unsigned int v : Quadrants[qi].getPointIndex()) corners[v].push_back(qi);
+        }
+
+        // A pinch: exactly two incident cells, same size, diagonal, and
+        // the two other squares of that size around the vertex empty.
+        struct Pinch { unsigned int v, a, b; double ex[2][2]; double h; bool connect; };
+        vector<Pinch> pinches;
+        unsigned int skipped = 0;
+        for (auto &kv : corners) {
+            if (kv.second.size() != 2) continue;
+            unsigned int a = kv.second[0], b = kv.second[1];
+            const Box &A = box[a], &B = box[b];
+            if (std::fabs(A.h - B.h) > eps) continue;
+            const Point3D &P = points[kv.first].getPoint();
+            double h = A.h;
+            // offsets of the cells' lower-left corners relative to the vertex
+            int ax = A.x0 < P[0] - eps ? -1 : 0, ay = A.y0 < P[1] - eps ? -1 : 0;
+            int bx = B.x0 < P[0] - eps ? -1 : 0, by = B.y0 < P[1] - eps ? -1 : 0;
+            if (ax == bx || ay == by) continue;              // face neighbours
+            Pinch pc;
+            pc.v = kv.first; pc.a = a; pc.b = b; pc.h = h;
+            // the two empty squares: (ax, by) and (bx, ay) positions
+            pc.ex[0][0] = P[0] + ax * h; pc.ex[0][1] = P[1] + by * h;
+            pc.ex[1][0] = P[0] + bx * h; pc.ex[1][1] = P[1] + ay * h;
+            if (occupied(pc.ex[0][0], pc.ex[0][1], h) ||
+                occupied(pc.ex[1][0], pc.ex[1][1], h)) { ++skipped; continue; }
+            pc.connect = points[pc.v].hasSubcellVolumeFraction() &&
+                         points[pc.v].getSubcellVolumeFraction() >= joinThreshold;
+            pinches.push_back(pc);
+        }
+
+        // Pinches sharing a cell (kept or empty square) form a group that
+        // must be resolved the same way.
+        vector<unsigned int> par(pinches.size());
+        for (unsigned int i = 0; i < par.size(); ++i) par[i] = i;
+        std::function<unsigned int(unsigned int)> find = [&](unsigned int x) {
+            return par[x] == x ? x : (par[x] = find(par[x]));
+        };
+        map<pair<ll, ll>, unsigned int> owner;   // cell lower-left -> pinch
+        for (unsigned int i = 0; i < pinches.size(); ++i) {
+            const Pinch &pc = pinches[i];
+            double cells[4][2] = {{box[pc.a].x0, box[pc.a].y0}, {box[pc.b].x0, box[pc.b].y0},
+                                  {pc.ex[0][0], pc.ex[0][1]}, {pc.ex[1][0], pc.ex[1][1]}};
+            for (auto &c : cells) {
+                auto k = key(c[0], c[1]);
+                auto it = owner.find(k);
+                if (it == owner.end()) owner[k] = i;
+                else par[find(i)] = find(it->second);
+            }
+        }
+        map<unsigned int, pair<unsigned int, unsigned int>> votes;  // root -> (connect, separate)
+        for (unsigned int i = 0; i < pinches.size(); ++i) {
+            auto &vt = votes[find(i)];
+            if (pinches[i].connect) ++vt.first; else ++vt.second;
+        }
+        unsigned int conflicts = 0;
+        for (auto &kv : votes) if (kv.second.first && kv.second.second) ++conflicts;
+        for (unsigned int i = 0; i < pinches.size(); ++i) {
+            auto &vt = votes[find(i)];
+            pinches[i].connect = vt.second == 0;   // conflicts: separate
+        }
+
+        // One-to-five split of the square (x0,y0,h): centre square of side
+        // h/2 plus four trapezoids, one per side (0 bottom, 1 right, 2 top,
+        // 3 left). Trapezoid k touches corners k and k+1 (CCW from (x0,y0)).
+        auto split = [&](double x0, double y0, double h) {
+            double x1 = x0 + h, y1 = y0 + h, q = h / 4;
+            unsigned int c[4] = {pointIndex(x0, y0), pointIndex(x1, y0),
+                                 pointIndex(x1, y1), pointIndex(x0, y1)};
+            unsigned int i[4] = {pointIndex(x0 + q, y0 + q), pointIndex(x1 - q, y0 + q),
+                                 pointIndex(x1 - q, y1 - q), pointIndex(x0 + q, y1 - q)};
+            vector<vector<unsigned int>> kids(5);
+            for (int k = 0; k < 4; ++k) {
+                int n = (k + 1) % 4;
+                kids[k] = {c[k], c[n], i[n], i[k]};
+            }
+            kids[4] = {i[0], i[1], i[2], i[3]};
+            return kids;
+        };
+        auto cornerOf = [&](double x0, double y0, double h, const Point3D &P) {
+            bool r = P[0] > x0 + h / 2, t = P[1] > y0 + h / 2;
+            return r ? (t ? 2 : 1) : (t ? 3 : 0);
+        };
+
+        // Collect the corners to separate (kept cells) and to connect
+        // (empty squares), then rebuild those cells once each.
+        map<unsigned int, set<int>> cut;                       // kept cell -> corners
+        map<pair<ll, ll>, pair<double, set<int>>> grow;        // empty square -> (h, corners)
+        map<pair<ll, ll>, pair<double, double>> growPos;
+        unsigned int nConnect = 0, nSeparate = 0;
+        for (const Pinch &pc : pinches) {
+            const Point3D &P = points[pc.v].getPoint();
+            if (pc.connect) {
+                ++nConnect;
+                for (auto &e : pc.ex) {
+                    auto k = key(e[0], e[1]);
+                    grow[k].first = pc.h;
+                    grow[k].second.insert(cornerOf(e[0], e[1], pc.h, P));
+                    growPos[k] = {e[0], e[1]};
+                }
+            } else {
+                ++nSeparate;
+                cut[pc.a].insert(cornerOf(box[pc.a].x0, box[pc.a].y0, pc.h, P));
+                cut[pc.b].insert(cornerOf(box[pc.b].x0, box[pc.b].y0, pc.h, P));
+            }
+        }
+        for (auto &kv : cut) {
+            const Box &B = box[kv.first];
+            auto kids = split(B.x0, B.y0, B.h);
+            vector<vector<unsigned int>> keep;
+            for (int k = 0; k < 4; ++k) {
+                // trapezoid k touches corners k and k+1
+                if (!kv.second.count(k) && !kv.second.count((k + 1) % 4)) keep.push_back(kids[k]);
+            }
+            keep.push_back(kids[4]);
+            Quadrants[kv.first].updateSubElements(keep);
+        }
+        unsigned int added = 0;
+        for (auto &kv : grow) {
+            double x0 = growPos[kv.first].first, y0 = growPos[kv.first].second, h = kv.second.first;
+            auto kids = split(x0, y0, h);
+            vector<vector<unsigned int>> keep;
+            for (int k = 0; k < 4; ++k) {
+                if (kv.second.second.count(k) || kv.second.second.count((k + 1) % 4)) keep.push_back(kids[k]);
+            }
+            if (keep.size() == 4) keep.push_back(kids[4]);   // no artificial hole
+            vector<unsigned int> pi = {pointIndex(x0, y0), pointIndex(x0 + h, y0),
+                                       pointIndex(x0 + h, y0 + h), pointIndex(x0, y0 + h)};
+            unsigned short lvl = Quadrants[0].getRefinementLevel();
+            for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                if (std::fabs(box[qi].h - h) <= eps) { lvl = Quadrants[qi].getRefinementLevel(); break; }
+            }
+            Quadrant q(pi, lvl, (unsigned int)(Quadrants.size() + added));
+            q.updateSubElements(keep);
+            q.setWindingState(WindingState::Mixed);
+            Quadrants.push_back(q);
+            ++added;
+        }
+        rebuildEdgesAndLinks();
+
+        auto end_time = chrono::high_resolution_clock::now();
+        cout << "    * resolvePinches: " << pinches.size() << " pinch(es) in "
+             << votes.size() << " group(s) (" << conflicts << " conflicting -> separate): "
+             << nConnect << " connected, " << nSeparate << " separated, "
+             << cut.size() << " cells cut, " << added << " complement cells added";
+        if (skipped) cout << ", " << skipped << " skipped (finer cells nearby)";
+        cout << ", " << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
+             << " ms\n";
     }
 
     //--------------------------------------------------------------------------------

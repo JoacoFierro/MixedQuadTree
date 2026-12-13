@@ -132,6 +132,8 @@ namespace Clobscode
         virtual void setRootCells(unsigned int n) { mRootCells = n; }
         // Coarsening (-C): merge 4 kept sibling cells into their parent.
         virtual void setCoarsen(bool c) { mCoarsen = c; }
+        // Pinch resolution (-P, with -J): 0 off, 1/2 on (paper §3.4).
+        virtual void setPinchMode(unsigned int m) { mPinchMode = m; }
 
 	protected:
         
@@ -202,8 +204,10 @@ namespace Clobscode
         // `IntersectionsVisitor` (i.e. legacy edge-intersect refinement)
         // and produces enough small cells for the TUSQH winding
         // criterion to be meaningful. The heuristic is a no-op when
-        // the initial grid is already fine enough OR the polyline is
-        // simple (few segments, like the unit-square regression cases).
+        // the initial grid is already fine enough. (It used to skip
+        // inputs with < 100 segments too, but then a simple polygon
+        // filling its 1-cell root grid, e.g. tusqh_rotated, was never
+        // split: its 2x2 samples all fall inside.)
         // Returns true if pre-refinement was applied.
         virtual bool preRefineForTusqh(Polyline &input,
                                        unsigned int maxDepth,
@@ -213,7 +217,7 @@ namespace Clobscode
                                        bool Aliasing,
                                        unsigned short coarseThreshold=2,
                                        unsigned short baseLevel=3,
-                                       unsigned int minSegmentsForTrigger=100);
+                                       unsigned int minSegmentsForTrigger=1);
 
         virtual void computeVolumeFractions(Polyline &input, unsigned int sampleSize);
         // NAME_vf.txt: "xmin ymin xmax ymax vf" per cell (uniform grid only),
@@ -388,6 +392,15 @@ namespace Clobscode
         // Rebuild MapEdges and the node->element links from Quadrants.
         void rebuildEdgesAndLinks();
 
+        // Paper §3.4, 2D: find pinch vertices (two diagonal interior
+        // cells of the same size meeting only at a vertex) and resolve
+        // them with the one-to-five split: separate (remove the interior
+        // children touching the vertex) when the vertex sub-cell VF is
+        // below joinThreshold, connect (add the complement children
+        // touching the vertex) otherwise. Pinches sharing a cell are
+        // resolved the same way; conflicts default to separate.
+        void resolvePinches(double joinThreshold);
+
         virtual void detectFeatureQuadrants(Polyline &input);
 		
         virtual void linkElementsToNodes();
@@ -441,6 +454,7 @@ namespace Clobscode
         bool mUniformGrid = false;
         unsigned int mRootCells = 0;
         bool mCoarsen = false;
+        unsigned int mPinchMode = 0;
 
         // Per-edge sub-cell volume fraction. Kept in a side map to
         // avoid disturbing the on-disk format of EdgeInfo (used by

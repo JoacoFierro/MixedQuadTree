@@ -1,30 +1,40 @@
 #!/usr/bin/env python3
-"""Numerical check of Tusqh Theorem 4.1 (plain volume-fraction part).
+"""Numerical check of Tusqh Theorem 4.1 (Sec. 4.2; proof in arXiv 2502.10609).
 
-Two material half-planes separated by a gap of width L, inside a square
-frame, are rasterized on a grid of cell size l with the volume-fraction
-threshold t (default 0.5). For every L the gap is placed at several angles
-and offsets; the gap is "open" if the kept cells form 2 components and
-"closed" if they form 1. Topological rasterization = for that L the outcome
-depends on the placement. Theorem 4.1 says this may only happen when
-    l(sqrt(2)-1) < L <= l.
+Two material half-planes separated by an empty gap of width L, inside a
+square frame, are rasterized on a grid of cell size l with the volume-
+fraction threshold t (default 0.5). For every L the gap is placed at several
+angles and offsets; the gap is "open" if the kept material forms 2
+components and "closed" if it forms 1. Topological rasterization = for that
+L the outcome depends on the placement. The theorem says it may happen only
+    plain volume fraction:   l(sqrt2-1) < L <= l
+    subgrid sampling:        l(sqrt2-1) < L <  l sqrt2/2
+    orientation (unfixable): l(sqrt2-1) < L <  l/2
 
-Connectivity of kept cells is reported twice:
-  8: cells touching only at a vertex (pinch) are connected (cubical complex,
-     as tusqh_persistence.py / the plain -V mesh).
-  4: pinches separate (what Tusqh's pinch templates may decide).
+Connectivity rules (columns B0_<rule>):
+  8        kept cells touching at a vertex (pinch) are connected.
+  4        pinches separate.
+  pinch    pinches connect iff the vertex sub-cell VF >= t (paper's 2D
+           pinch templates); face neighbours always connect.
+  subgrid  face neighbours connect iff the edge sub-cell VF >= t, pinches iff
+           the vertex sub-cell VF >= t (the appendix's argument: cells shifted
+           by l/2 decide).
+  J        (mesher --subgrid) components of the final -J -P 1 mesh.
+Sub-cell VFs use a fictitious cell of side l centred on the vertex / edge.
 
-Volume fractions come either from exact polygon clipping (--mode exact) or
-from running the mesher (--mode mesher: -T -U -G n -a 0 -V t -n s, reading
-NAME_vf.txt).
+Volume fractions come from exact polygon clipping (--mode exact) or from the
+mesher (--mode mesher: -T -U -G n -a 0 -V t -n s [-J -K s -F t -P 1]).
 
-usage: tusqh_theorem41.py --out DIR [--mode exact|mesher] [--mesher PATH]
-       tusqh_theorem41.py plot OUT.svg RUNS.csv LABEL [RUNS.csv LABEL ...]
+usage: tusqh_theorem41.py --out DIR [--mode exact|mesher] [--subgrid] ...
+       tusqh_theorem41.py plot OUT.svg RUNS.csv[@rule,..] LABEL [...]
 """
 import argparse, math, os, subprocess, sys, csv
 from concurrent.futures import ThreadPoolExecutor
 
 W = 10.0   # frame side
+SQ2 = math.sqrt(2)
+RANGES = {"plain": (SQ2 - 1, 1.0, True), "subgrid": (SQ2 - 1, SQ2 / 2, False),
+          "orientation": (SQ2 - 1, 0.5, False)}
 
 
 def clip(poly, a, b, c):
@@ -58,22 +68,76 @@ def pieces(L, theta, off, ell):
     return A, B
 
 
+def frac(polys, x0, y0, ell):
+    a = 0.0
+    for P in polys:
+        cp = clip(P, 1, 0, x0 + ell)
+        cp = clip(cp, -1, 0, -x0)
+        cp = clip(cp, 0, 1, y0 + ell)
+        cp = clip(cp, 0, -1, -y0)
+        a += area(cp)
+    return a / ell ** 2
+
+
 def exact_vf(L, theta, off, n):
+    """Cell, vertex and edge volume fractions on an n x n grid over the frame.
+    Vertex (i,j) is the corner (i*l, j*l); edge ('h',i,j) joins vertices
+    (i,j)-(i+1,j), edge ('v',i,j) joins (i,j)-(i,j+1)."""
     ell = W / n
-    A, B = pieces(L, theta, off, ell)
-    grid = {}
+    polys = pieces(L, theta, off, ell)
+    cell = {(i, j): frac(polys, i * ell, j * ell, ell) for i in range(n) for j in range(n)}
+    vert = {(i, j): frac(polys, (i - .5) * ell, (j - .5) * ell, ell)
+            for i in range(1, n) for j in range(1, n)}
+    edge = {}
     for i in range(n):
+        for j in range(1, n):
+            edge[("h", i, j)] = frac(polys, i * ell, (j - .5) * ell, ell)
+    for i in range(1, n):
         for j in range(n):
-            x0, y0 = i * ell, j * ell
-            a = 0.0
-            for P in (A, B):
-                cp = clip(P, 1, 0, x0 + ell)
-                cp = clip(cp, -1, 0, -x0)
-                cp = clip(cp, 0, 1, y0 + ell)
-                cp = clip(cp, 0, -1, -y0)
-                a += area(cp)
-            grid[(i, j)] = a / ell ** 2
-    return grid, ell
+            edge[("v", i, j)] = frac(polys, (i - .5) * ell, j * ell, ell)
+    return cell, vert, edge
+
+
+class UF:
+    def __init__(self):
+        self.p = {}
+
+    def find(self, x):
+        self.p.setdefault(x, x)
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a, b):
+        self.p[self.find(a)] = self.find(b)
+
+
+def components(cell, t, rule, vert=None, edge=None):
+    keep = {k for k, v in cell.items() if v >= t - 1e-12}
+    uf = UF()
+    for k in keep:
+        uf.find(k)
+    for (i, j) in keep:
+        # face neighbours: right (shared vertical edge at x=i+1), top
+        for (di, dj, ek) in ((1, 0, ("v", i + 1, j)), (0, 1, ("h", i, j + 1))):
+            m = (i + di, j + dj)
+            if m not in keep:
+                continue
+            if rule == "subgrid" and edge.get(ek, 0) < t - 1e-12:
+                continue
+            uf.union((i, j), m)
+        # diagonal neighbours through vertex
+        for (di, dj, vk) in ((1, 1, (i + 1, j + 1)), (1, -1, (i + 1, j))):
+            m = (i + di, j + dj)
+            if m not in keep:
+                continue
+            if rule == "4":
+                continue
+            if rule in ("pinch", "subgrid") and vert.get(vk, 0) < t - 1e-12:
+                continue
+            uf.union((i, j), m)
+    return len({uf.find(k) for k in keep})
 
 
 def write_poly(path, A, B):
@@ -92,15 +156,56 @@ def write_poly(path, A, B):
         f.write("0\n")
 
 
-def mesher_vf(mesher, L, theta, off, n, t, s, d):
+def read_vtk(path):
+    tok = open(path).read().split()
+    i = tok.index("POINTS"); n = int(tok[i + 1]); i += 3
+    P = [(float(tok[i + 3 * k]), float(tok[i + 3 * k + 1])) for k in range(n)]
+    i = tok.index("CELLS", i); m = int(tok[i + 1]); i += 3
+    C = []
+    for _ in range(m):
+        k = int(tok[i]); C.append([int(x) for x in tok[i + 1:i + 1 + k]]); i += 1 + k
+    return P, C
+
+
+def mesh_components(P, C):
+    """Components of a polygon mesh; elements touching along a segment of
+    positive length are connected (handles hanging nodes)."""
+    uf = UF()
+    if not C:
+        return 0
+    tol = 1e-9 * max(1.0, max(abs(c) for p in P for c in p))
+    lines = {}
+    for ci, c in enumerate(C):
+        uf.find(ci)
+        for j in range(len(c)):
+            a, b = P[c[j]], P[c[(j + 1) % len(c)]]
+            if abs(a[1] - b[1]) < tol:
+                k = ("h", round(a[1] / tol)); lo, hi = sorted((a[0], b[0]))
+            elif abs(a[0] - b[0]) < tol:
+                k = ("v", round(a[0] / tol)); lo, hi = sorted((a[1], b[1]))
+            else:
+                k = ("d",) + tuple(sorted((c[j], c[(j + 1) % len(c)]))); lo, hi = 0.0, 1.0
+            lines.setdefault(k, []).append((lo, hi, ci))
+    for iv in lines.values():
+        iv.sort(); best = None
+        for lo, hi, ci in iv:
+            if best and lo < best[0] - tol:
+                uf.union(ci, best[1])
+            if not best or hi > best[0]:
+                best = (hi, ci)
+    return len({uf.find(i) for i in range(len(C))})
+
+
+def mesher_run(mesher, L, theta, off, n, t, s, d, subgrid):
     ell = 1.01 * W / n            # GridMesher -G step
     A, B = pieces(L, theta, off, ell)
     name = os.path.join(d, f"g_L{L:.4f}_a{math.degrees(theta):.1f}_o{off:.3f}")
     write_poly(name + ".poly", A, B)
-    subprocess.run([mesher, "-p", name + ".poly", "-T", "-U", "-G", str(n),
-                    "-a", "0", "-V", str(t), "-n", str(s), "-u", name],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    grid = {}
+    cmd = [mesher, "-p", name + ".poly", "-T", "-U", "-G", str(n), "-a", "0",
+           "-V", str(t), "-n", str(s), "-u", name]
+    if subgrid:
+        cmd += ["-J", "-K", str(s), "-F", str(t), "-P", "1", "-L", "1", "-v"]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     cells = []
     with open(name + "_vf.txt") as f:
         for line in f:
@@ -110,42 +215,50 @@ def mesher_vf(mesher, L, theta, off, n, t, s, d):
             cells.append((x0, y0, vf))
     h = min(abs(c[0] - cells[0][0]) for c in cells if c[0] != cells[0][0])
     ox = min(c[0] for c in cells); oy = min(c[1] for c in cells)
-    for x0, y0, vf in cells:
-        grid[(round((x0 - ox) / h), round((y0 - oy) / h))] = vf
-    for ext in (".poly", "_vf.txt", ".vtk", ".poly.vtk", ".oct", "_grid.vtk",
-                "_quads.vtk", "_closeto.vtk", "_remSur.vtk", "_octree.vtk",
-                "_tusqh.vtk", "_tusqh_winding_state.vtk", "_transition.vtk"):
-        try:
-            os.remove(name + ext)
-        except OSError:
-            pass
-    return grid, ell
+    grid = {(round((x0 - ox) / h), round((y0 - oy) / h)): vf for x0, y0, vf in cells}
+    out = {"8": components(grid, t, "8"), "4": components(grid, t, "4")}
+    if subgrid:
+        out["J"] = mesh_components(*read_vtk(name + ".vtk"))
+    base = os.path.basename(name)
+    for fn in os.listdir(d):
+        if fn.startswith(base):
+            try:
+                os.remove(os.path.join(d, fn))
+            except OSError:
+                pass
+    return out
 
 
-def components(grid, t, eight):
-    keep = {k for k, v in grid.items() if v >= t - 1e-12}
-    nb = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-    if eight:
-        nb += [(1, 1), (1, -1), (-1, 1), (-1, -1)]
-    seen, comps = set(), 0
-    for k in keep:
-        if k in seen:
-            continue
-        comps += 1
-        stack = [k]; seen.add(k)
-        while stack:
-            i, j = stack.pop()
-            for di, dj in nb:
-                m = (i + di, j + dj)
-                if m in keep and m not in seen:
-                    seen.add(m); stack.append(m)
-    return comps
+def summarize(rows, ratios, rules, tag, out_dir):
+    summary = []
+    for r in ratios:
+        rr = [x for x in rows if x["L_over_l"] == r]
+        row = {"L_over_l": r}
+        for rule in rules:
+            vals = sorted({x["B0_" + rule] for x in rr})
+            row["B0_values_" + rule] = "/".join(map(str, vals))
+            # does the outcome change with the angle for a fixed offset?
+            by_off = {}
+            for x in rr:
+                by_off.setdefault(x["offset"], set()).add(x["B0_" + rule])
+            row["angle_dependent_" + rule] = int(any(len(v) > 1 for v in by_off.values()))
+        summary.append(row)
+    with open(os.path.join(out_dir, f"theorem41_{tag}.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(summary[0]))
+        w.writeheader(); w.writerows(summary)
+    for rule in rules:
+        var = [s["L_over_l"] for s in summary if "/" in s["B0_values_" + rule]]
+        ang = [s["L_over_l"] for s in summary if s["angle_dependent_" + rule]]
+        rng = lambda v: f"{min(v):.2f}..{max(v):.2f}" if v else "none"
+        print(f"[{tag}] rule {rule:7s}: placement-dependent for L/l in {rng(var)}; "
+              f"angle-dependent at fixed offset in {rng(ang)}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--mode", choices=["exact", "mesher"], default="exact")
+    ap.add_argument("--subgrid", action="store_true", help="mesher mode: also run -J -P 1")
     ap.add_argument("--mesher", default="build/mesher_roi")
     ap.add_argument("--cells", type=int, default=20, help="n cells across the frame")
     ap.add_argument("--threshold", type=float, default=0.5)
@@ -156,6 +269,7 @@ def main():
                     default=[0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
     ap.add_argument("--offsets", type=int, default=10)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--tag", default="")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
@@ -163,93 +277,83 @@ def main():
     ratios = [round(lo + k * st, 6) for k in range(int(round((hi - lo) / st)) + 1)]
     offs = [k / a.offsets for k in range(a.offsets)]
     jobs = [(r, th, o) for r in ratios for th in a.angles for o in offs]
+    if a.mode == "exact":
+        rules = ["8", "4", "pinch", "subgrid"]
+    else:
+        rules = ["8", "4"] + (["J"] if a.subgrid else [])
 
     def one(job):
         r, th, o = job
         if a.mode == "exact":
             ell = W / a.cells
-            grid, _ = exact_vf(r * ell, math.radians(th), o, a.cells)
+            cell, vert, edge = exact_vf(r * ell, math.radians(th), o, a.cells)
+            res = {rule: components(cell, a.threshold, rule, vert, edge) for rule in rules}
         else:
             ell = 1.01 * W / a.cells
-            grid, _ = mesher_vf(a.mesher, r * ell, math.radians(th), o,
-                                a.cells, a.threshold, a.samples, a.out)
-        return (r, th, o, components(grid, a.threshold, True),
-                components(grid, a.threshold, False))
+            res = mesher_run(a.mesher, r * ell, math.radians(th), o, a.cells,
+                             a.threshold, a.samples, a.out, a.subgrid)
+        row = {"L_over_l": r, "angle_deg": th, "offset": o}
+        row.update({"B0_" + k: v for k, v in res.items()})
+        return row
 
     with ThreadPoolExecutor(a.jobs) as ex:
         rows = list(ex.map(one, jobs))
 
-    tag = f"{a.mode}_t{a.threshold}"
+    tag = f"{a.mode}_t{a.threshold}{a.tag}"
     with open(os.path.join(a.out, f"theorem41_{tag}_runs.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["L_over_l", "angle_deg", "offset", "B0_8conn", "B0_4conn"])
-        w.writerows(rows)
-
-    lo_th, hi_th = math.sqrt(2) - 1, 1.0
-    summary = []
-    bad = {8: [], 4: []}
-    for r in ratios:
-        rr = [x for x in rows if x[0] == r]
-        s = {}
-        for conn, col in ((8, 3), (4, 4)):
-            vals = sorted({x[col] for x in rr})
-            s[conn] = "/".join(map(str, vals))
-            if len(vals) > 1 and not (lo_th < r <= hi_th + 1e-9):
-                bad[conn].append(r)
-        summary.append((r, s[8], s[4], "yes" if lo_th < r <= hi_th + 1e-9 else "no"))
-    with open(os.path.join(a.out, f"theorem41_{tag}.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["L_over_l", "B0_values_8conn", "B0_values_4conn", "in_theorem_range"])
-        w.writerows(summary)
-
-    for conn in (8, 4):
-        varying = [r for r, *rest in summary
-                   if len((rest[0] if conn == 8 else rest[1]).split("/")) > 1]
-        rng = f"{min(varying):.2f}..{max(varying):.2f}" if varying else "none"
-        print(f"[{tag}] {conn}-connectivity: outcome depends on placement for "
-              f"L/l in {rng}; outside (sqrt2-1, 1]: {bad[conn] or 'none'}")
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader(); w.writerows(rows)
+    summarize(rows, ratios, rules, tag, a.out)
 
 
+LABELS = {"8": "pinch conecta", "4": "pinch separa", "pinch": "pinch según VF vértice",
+          "subgrid": "subceldas (arista+vértice)", "J": "malla -J -P 1"}
 
 
 def plot(out_svg, runs_csvs, labels):
     """Fraction of placements with the gap open vs L/l, one curve per
-    (runs file, connectivity); the theorem's range is shaded."""
-    Wd, Hd, m = 760, 430, 60
+    (runs file, rule); the theorem's ranges are marked."""
+    Wd, Hd, m = 800, 470, 60
     X = lambda r: m + (r - 0.3) / 1.3 * (Wd - 2 * m)
     Y = lambda f: 330 - f * 270
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{Wd}" height="{Hd}" '
            'font-family="sans-serif" font-size="12">',
-           f'<rect width="{Wd}" height="{Hd}" fill="white"/>',
-           f'<rect x="{X(math.sqrt(2)-1):.1f}" y="{Y(1):.1f}" width="{X(1)-X(math.sqrt(2)-1):.1f}" '
-           f'height="{Y(0)-Y(1):.1f}" fill="#e8eef8"/>',
-           f'<text x="{(X(math.sqrt(2)-1)+X(1))/2:.1f}" y="{Y(0.9):.1f}" text-anchor="middle">'
-           'Teorema 4.1: (√2−1)ℓ &lt; L ≤ ℓ</text>']
+           f'<rect width="{Wd}" height="{Hd}" fill="white"/>']
+    for (name, (lo, hi, _)), yy, col in zip(RANGES.items(), (0.97, 0.90, 0.83),
+                                            ("#c9d8f0", "#f3dcc4", "#d6ecd2")):
+        out.append(f'<rect x="{X(lo):.1f}" y="{Y(yy)-6:.1f}" width="{X(hi)-X(lo):.1f}" height="8" '
+                   f'fill="{col}" stroke="#888" stroke-width="0.5"/>'
+                   f'<text x="{X(hi)+4:.1f}" y="{Y(yy)+2:.1f}" font-size="11">teorema: {name}</text>')
     for v in (0, 0.25, 0.5, 0.75, 1):
         out.append(f'<line x1="{m}" x2="{Wd-m}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="#ddd"/>'
                    f'<text x="{m-6}" y="{Y(v)+4:.1f}" text-anchor="end">{v:g}</text>')
     for r in (0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5):
         out.append(f'<text x="{X(r):.1f}" y="{Y(0)+18:.1f}" text-anchor="middle">{r:g}</text>')
     out.append(f'<text x="{Wd/2}" y="{Y(0)+34:.1f}" text-anchor="middle">L / ℓ</text>')
-    out.append(f'<text x="16" y="{Y(0.5):.1f}" transform="rotate(-90 16 {Y(0.5):.1f})" text-anchor="middle">'
-               'fracción con la brecha abierta</text>')
-    colors = ["#1f5fbf", "#d0661c", "#2a9d4a", "#9b3fb5"]
+    out.append(f'<text x="16" y="{Y(0.5):.1f}" transform="rotate(-90 16 {Y(0.5):.1f})" '
+               'text-anchor="middle">fracción con la brecha abierta</text>')
+    colors = ["#1f5fbf", "#d0661c", "#2a9d4a", "#9b3fb5", "#b8323a", "#555555"]
     k = 0
     for path, lab in zip(runs_csvs, labels):
+        path, _, only = path.partition("@")     # RUNS.csv@rule1,rule2
         rows = list(csv.DictReader(open(path)))
-        for conn, dash in (("4", ""), ("8", "6,4")):
+        rules = [c[3:] for c in rows[0] if c.startswith("B0_")]
+        if only:
+            rules = [r for r in only.split(",") if r in rules]
+        for rule in rules:
             by = {}
             for r in rows:
-                by.setdefault(float(r["L_over_l"]), []).append(int(r["B0_%sconn" % conn]) >= 2)
+                by.setdefault(float(r["L_over_l"]), []).append(int(r["B0_" + rule]) >= 2)
             pts = " ".join(f"{X(x):.1f},{Y(sum(v)/len(v)):.1f}" for x, v in sorted(by.items()))
             c = colors[k % len(colors)]
+            dash = "6,4" if lab.startswith("mesher") else ""
             out.append(f'<polyline points="{pts}" fill="none" stroke="{c}" stroke-width="2" '
                        f'stroke-dasharray="{dash}"/>')
             ly = Y(0) + 56 + 18 * (k // 2)
-            lx = m + 12 + 330 * (k % 2)
+            lx = m + 12 + 350 * (k % 2)
             out.append(f'<line x1="{lx}" x2="{lx+28}" y1="{ly}" y2="{ly}" stroke="{c}" '
                        f'stroke-width="2" stroke-dasharray="{dash}"/>'
-                       f'<text x="{lx+34}" y="{ly+4}">{lab}, {conn}-conectividad</text>')
+                       f'<text x="{lx+34}" y="{ly+4}">{lab}: {LABELS.get(rule, rule)}</text>')
             k += 1
     out.append("</svg>")
     open(out_svg, "w").write("\n".join(out))
@@ -257,7 +361,6 @@ def plot(out_svg, runs_csvs, labels):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "plot":
-        # tusqh_theorem41.py plot OUT.svg RUNS.csv LABEL [RUNS.csv LABEL ...]
         plot(sys.argv[2], sys.argv[3::2], sys.argv[4::2])
     else:
         main()
