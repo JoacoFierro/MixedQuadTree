@@ -176,19 +176,23 @@ namespace Clobscode
         }
 #endif
 
-        //shrink outside nodes to the input domain boundary
-        //[DISABLED] shrinkToBoundary(input);
-        
+        // Legacy (non-TUSQH) pipeline: shrink outside nodes to the input
+        // domain boundary and apply the surface patterns. TUSQH (-T)
+        // keeps the axis-aligned quadtree cells, so it skips both steps.
+        if (!useTusqh) {
+            shrinkToBoundary(input);
+
 #if (VTKOUT==true)        //CL Debbuging
-        //[DISABLED]
-        //    std::shared_ptr<FEMesh> shrink_octree=make_shared<FEMesh>();
-        //    saveOutputMesh(shrink_octree,points,Quadrants);
-        //    string tmp_name = name + "_shrink";
-        //    Services::WriteVTK(tmp_name,shrink_octree);
+            {
+                std::shared_ptr<FEMesh> shrink_octree=make_shared<FEMesh>();
+                saveOutputMesh(shrink_octree,points,Quadrants);
+                string tmp_name = name + "_shrink";
+                Services::WriteVTK(tmp_name,shrink_octree);
+            }
 #endif
 
-        //apply the surface Patterns
-        //[DISABLED] applySurfacePatterns(input);
+            applySurfacePatterns(input);
+        }
         //removeOnSurface(input);
         
         if (rotated) {
@@ -394,19 +398,23 @@ namespace Clobscode
         }
 #endif
 
-        //shrink outside nodes to the input domain boundary
-        //[DISABLED] shrinkToBoundary(input);
-        
+        // Legacy (non-TUSQH) pipeline: shrink outside nodes to the input
+        // domain boundary and apply the surface patterns. TUSQH (-T)
+        // keeps the axis-aligned quadtree cells, so it skips both steps.
+        if (!useTusqh) {
+            shrinkToBoundary(input);
+
 #if (VTKOUT==true)        //CL Debbuging
-        //[DISABLED]
-        //    std::shared_ptr<FEMesh> shrink_octree = make_shared<FEMesh>();
-        //    saveOutputMesh(shrink_octree,points,Quadrants);
-        //    string tmp_name = name + "_shrink";
-        //    Services::WriteVTK(tmp_name,shrink_octree);
+            {
+                std::shared_ptr<FEMesh> shrink_octree = make_shared<FEMesh>();
+                saveOutputMesh(shrink_octree,points,Quadrants);
+                string tmp_name = name + "_shrink";
+                Services::WriteVTK(tmp_name,shrink_octree);
+            }
 #endif
 
-        //apply the surface Patterns
-        //[DISABLED] applySurfacePatterns(input);
+            applySurfacePatterns(input);
+        }
         
         if (rotated) {
             // rotate the mesh
