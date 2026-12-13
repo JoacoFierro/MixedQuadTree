@@ -24,6 +24,7 @@
 **/
 
 #include "Services.h"
+#include <deque>
 #include <string.h>
 #include <iostream>
 #include <fstream>
@@ -1158,46 +1159,79 @@ bool Services::WritePolyVTK(std::string name, vector<Polyline> inputs) {
         }
     }
 
-    //tricky part to recover connected subpolylines (polygons) in a polyline
-    vector <vector< unsigned int> > polygons;
-    uint iPly=0, noEdgesTot=0;
+    // Recover the connected sub-polylines. Closed loops are written as
+    // POLYGONS (as before); open chains, which dirty inputs have, as LINES.
+    // Linear time: edges are looked up by their first point instead of
+    // scanning the remaining edge list.
+    vector <vector< unsigned int> > polygons, lines;
     for (const Polyline &ply:inputs) {
-        // get connected polylines from input, assumming they are in order
-        // make a copy of edges
-        list<PolyEdge> edges(ply.getEdges().begin(),ply.getEdges().end());
-        noEdgesTot+=edges.size(); //data used at final to write VTK info
-        while (edges.size()>0) {
-            polygons.push_back(vector<unsigned int>());
-            auto e=edges.front(); edges.pop_front(); // get first edge and remove it from list
-            uint start=e.getKey();
-            do {
-                // keep the first point
-                polygons[iPly].push_back(shiftNoPts+e.getKey());
-                // and find to next edge that has the second pointas first point
-                uint val=e.getVal();
-                auto it=std::find_if(edges.begin(), edges.end(),
-                                     [&val] (const PolyEdge& pe) -> bool {return pe.getKey() == val; });
-                // go to that edge and remove it from list
-                e=*it;
-                edges.erase(it);
-            } while (start!=e.getVal());
-            polygons[iPly].push_back(shiftNoPts+e.getKey()); // insert last point
-            ++iPly; //that will start a new polygon
+        const vector<PolyEdge> &edges = ply.getEdges();
+        const unsigned int nv = ply.getPoints().size();
+        vector<vector<unsigned int> > outEdges(nv), inEdges(nv);
+        for (unsigned int e=0; e<edges.size(); ++e) {
+            outEdges[edges[e].getKey()].push_back(e);
+            inEdges[edges[e].getVal()].push_back(e);
+        }
+        vector<bool> used(edges.size(), false);
+        vector<unsigned int> nextOut(nv, 0), nextIn(nv, 0);
+        auto takeOut = [&](unsigned int v, unsigned int &e) {
+            while (nextOut[v] < outEdges[v].size()) {
+                e = outEdges[v][nextOut[v]++];
+                if (!used[e]) return true;
+            }
+            return false;
+        };
+        auto takeIn = [&](unsigned int v, unsigned int &e) {
+            while (nextIn[v] < inEdges[v].size()) {
+                e = inEdges[v][nextIn[v]++];
+                if (!used[e]) return true;
+            }
+            return false;
+        };
+        for (unsigned int e0=0; e0<edges.size(); ++e0) {
+            if (used[e0]) continue;
+            used[e0] = true;
+            std::deque<unsigned int> chain;
+            chain.push_back(edges[e0].getKey());
+            chain.push_back(edges[e0].getVal());
+            unsigned int e;
+            while (chain.back()!=chain.front() && takeOut(chain.back(), e)) {
+                used[e] = true;
+                chain.push_back(edges[e].getVal());
+            }
+            bool closed = chain.back()==chain.front();
+            while (!closed && takeIn(chain.front(), e)) {
+                used[e] = true;
+                chain.push_front(edges[e].getKey());
+                closed = chain.back()==chain.front();
+            }
+            vector<unsigned int> ids;
+            for (unsigned int v : chain) ids.push_back(shiftNoPts+v);
+            if (closed) {
+                ids.pop_back(); // the loop's first point is not repeated
+                polygons.push_back(ids);
+            } else {
+                lines.push_back(ids);
+            }
         }
         shiftNoPts+=ply.getPoints().size(); //don't forget to shift local numbering to global
     }
 
-
-    fprintf(f,"\n\nPOLYGONS %lu %lu\n",polygons.size(),polygons.size()+noEdgesTot);
-    for (auto ply:polygons) {
-
-        //write index of the polygon points, as processed right above
-        fprintf(f,"%lu", ply.size());
-        for (unsigned int i=0; i<ply.size(); i++) {
-            fprintf(f," %u", ply[i]);
+    auto writeCells = [f](const char *kind, const vector<vector<unsigned int> > &cells) {
+        if (cells.empty()) return;
+        unsigned long entries = 0;
+        for (const auto &c : cells) entries += c.size() + 1;
+        fprintf(f,"\n\n%s %lu %lu\n", kind, cells.size(), entries);
+        for (const auto &c : cells) {
+            fprintf(f,"%lu", c.size());
+            for (unsigned int i=0; i<c.size(); i++) {
+                fprintf(f," %u", c[i]);
+            }
+            fprintf(f,"\n");
         }
-        fprintf(f,"\n");
-    }
+    };
+    writeCells("LINES", lines);
+    writeCells("POLYGONS", polygons);
 
     fclose(f);
 
