@@ -6,7 +6,7 @@ The input curves are read from MESH.poly.vtk next to each mesh.
 import os
 import sys
 from paraview.simple import (CreateView, Delete, GetLayout, OpenDataFile,
-                             AssignViewToLayout, CreateLayout, ResetCamera,
+                             CreateLayout, ResetCamera,
                              SaveScreenshot, Show, Text)
 
 out = sys.argv[1]
@@ -39,10 +39,16 @@ for k, (title, mesh) in enumerate(pairs):
     dt = Show(t, v)
     dt.Color = [0, 0, 0]
     dt.FontSize = 14
-    dt.WindowLocation = "Lower Center"
+    dt.WindowLocation = "Upper Center"
     v.InteractionMode = "2D"
     ResetCamera(v)
-    AssignViewToLayout(view=v, layout=layout, hint=0)
     views.append(v)
+# equal-width columns: split the right-most cell again for each view
+cell = 0
+for k, v in enumerate(views[:-1]):
+    layout.SplitHorizontal(cell, 1.0 / (len(views) - k))
+    layout.AssignView(2 * cell + 1, v)
+    cell = 2 * cell + 2
+layout.AssignView(cell, views[-1])
 SaveScreenshot(out, layout, ImageResolution=[560 * len(pairs), 760])
 print("wrote", out)
