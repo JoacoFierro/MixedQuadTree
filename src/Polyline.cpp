@@ -25,6 +25,8 @@
 
 #include "Polyline.h"
 #include "GeometricTransform.h"
+#include <cmath>
+#include <deque>
 
 namespace Clobscode
 {
@@ -214,6 +216,118 @@ namespace Clobscode
     //               V[] = vertex points of a polygon V[n+1] with V[n]=V[0]
     //      Return:  wn = the winding number (=0 only when P is outside)
     // This code is patterned after http://geomalgorithms.com/a03-_inclusion.html
+    // Crossing contribution of the directed segment P0->P1 to the integer
+    // winding number of P (same rule as Polyline::windingNumber).
+    static inline int windingCrossing(const Point3D &P, const Point3D &P0,
+                                      const Point3D &P1)
+    {
+        if (P0.Y() <= P.Y()) {
+            if (P1.Y() > P.Y() && P.isLeft(P0, P1) > 0) return 1;
+        }
+        else if (P1.Y() <= P.Y() && P.isLeft(P0, P1) < 0) {
+            return -1;
+        }
+        return 0;
+    }
+
+    // Signed angle subtended at P by the directed segment A->B, in (-pi, pi].
+    static inline double subtendedAngle(const Point3D &P, const Point3D &A,
+                                        const Point3D &B)
+    {
+        const double ax = A.X() - P.X(), ay = A.Y() - P.Y();
+        const double bx = B.X() - P.X(), by = B.Y() - P.Y();
+        return std::atan2(ax*by - ay*bx, ax*bx + ay*by);
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+    void Polyline::buildWindingChains() const
+    {
+        mWindingChains.clear();
+        const unsigned int nv = mVertices.size();
+        const unsigned int ne = mEdges.size();
+        vector<vector<unsigned int> > outEdges(nv), inEdges(nv);
+        for (unsigned int e = 0; e < ne; ++e) {
+            outEdges[mEdges[e][0]].push_back(e);
+            inEdges[mEdges[e][1]].push_back(e);
+        }
+        vector<bool> used(ne, false);
+        vector<unsigned int> nextOut(nv, 0), nextIn(nv, 0);
+        auto takeOut = [&](unsigned int v, unsigned int &e) {
+            while (nextOut[v] < outEdges[v].size()) {
+                e = outEdges[v][nextOut[v]++];
+                if (!used[e]) return true;
+            }
+            return false;
+        };
+        auto takeIn = [&](unsigned int v, unsigned int &e) {
+            while (nextIn[v] < inEdges[v].size()) {
+                e = inEdges[v][nextIn[v]++];
+                if (!used[e]) return true;
+            }
+            return false;
+        };
+        for (unsigned int e0 = 0; e0 < ne; ++e0) {
+            if (used[e0]) continue;
+            used[e0] = true;
+            std::deque<unsigned int> chain;
+            chain.push_back(mEdges[e0][0]);
+            chain.push_back(mEdges[e0][1]);
+            unsigned int e;
+            // extend forward, then backward, following edge directions
+            while (chain.back() != chain.front() && takeOut(chain.back(), e)) {
+                used[e] = true;
+                chain.push_back(mEdges[e][1]);
+            }
+            while (chain.back() != chain.front() && takeIn(chain.front(), e)) {
+                used[e] = true;
+                chain.push_front(mEdges[e][0]);
+            }
+            mWindingChains.emplace_back(chain.begin(), chain.end());
+        }
+        mWindingChainsBuilt = true;
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+    double Polyline::generalizedWindingNumber(const Point3D &P) const
+    {
+        if (!mWindingChainsBuilt) buildWindingChains();
+        const double twoPi = 2.0 * M_PI;
+        double w = 0.0;
+        for (const auto &chain : mWindingChains) {
+            int k = 0;
+            for (unsigned int i = 0; i + 1 < chain.size(); ++i) {
+                k += windingCrossing(P, mVertices[chain[i]], mVertices[chain[i+1]]);
+            }
+            if (chain.front() == chain.back()) {
+                w += k;
+                continue;
+            }
+            // Open chain A..B: close it with B->A. The closed loop winds
+            // k times, so the chain alone subtends 2*pi*k minus the angle
+            // of the closing segment.
+            const Point3D &A = mVertices[chain.front()];
+            const Point3D &B = mVertices[chain.back()];
+            k += windingCrossing(P, B, A);
+            w += k - subtendedAngle(P, B, A) / twoPi;
+        }
+        return w;
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+    double Polyline::generalizedWindingNumberBruteForce(const Point3D &P) const
+    {
+        double sum = 0.0;
+        for (unsigned int i = 0; i < mEdges.size(); ++i) {
+            sum += subtendedAngle(P, mVertices[mEdges[i][0]], mVertices[mEdges[i][1]]);
+        }
+        return sum / (2.0 * M_PI);
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
     int Polyline::windingNumber(const Point3D &P) const
     {
         int    wn = 0;    // the  winding number counter

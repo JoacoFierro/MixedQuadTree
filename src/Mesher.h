@@ -121,6 +121,13 @@ namespace Clobscode
         virtual const std::vector<Quadrant>  &getQuadrants() const { return Quadrants; }
         virtual const std::map<QuadEdge, EdgeInfo> &getMapEdges() const { return MapEdges; }
 
+        // Tusqh volume-fraction threshold (-V). Negative: not set, cells are
+        // kept from their winding state (legacy TUSQH behaviour).
+        virtual void setVolumeFractionThreshold(double t) { mVfThreshold = t; }
+        // Uniform background grid (-U): TUSQH splits every cell down to the
+        // maximum level instead of only the ambiguous ones.
+        virtual void setUniformGrid(bool uniform) { mUniformGrid = uniform; }
+
 	protected:
         
         virtual void splitQuadrants(const unsigned short &rl, Polyline &input,
@@ -354,7 +361,15 @@ namespace Clobscode
         //   - any other downstream consumer that needs the
         //     geometric mesh (linkElementsToNodes,
         //     detectFeatureQuadrants, detectInsideNodes, etc.).
-        static bool isInteriorCell(const Quadrant &q);
+        // With a volume-fraction threshold set (-V), a cell is interior
+        // iff its VF >= threshold (Tusqh §3); otherwise the winding state
+        // decides as described above.
+        bool isInteriorCell(const Quadrant &q) const;
+
+        // Drop the cells that are not interior and rebuild MapEdges and
+        // the node->element links. Used by TUSQH without -J, where no
+        // archipelago step removes the preserved exterior cells.
+        void dropExteriorCells();
 
         virtual void detectFeatureQuadrants(Polyline &input);
 		
@@ -405,6 +420,8 @@ namespace Clobscode
         list<RefinementRegion *> BackRegions;
 
         unsigned int mSampleSize;
+        double mVfThreshold = -1.0;
+        bool mUniformGrid = false;
 
         // Per-edge sub-cell volume fraction. Kept in a side map to
         // avoid disturbing the on-disk format of EdgeInfo (used by

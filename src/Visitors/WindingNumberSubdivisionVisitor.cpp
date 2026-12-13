@@ -23,13 +23,15 @@
   * @brief TUSQH-style subdivision criterion (see WindingNumberSubdivisionVisitor.h).
   *
   * Subdivision rule (TUSQH):
-  *   - Compute winding number wn(p) for each of the s x s sample points of
-  *     the cell.
-  *   - If all samples are strictly positive (wn>0) -> cell is "AllInside",
-  *     no subdivision.
-  *   - If all samples are zero (wn==0) -> cell is "AllOutside", no
+  *   - Compute the generalized winding number w(p) for each of the s x s
+  *     sample points of the cell.
+  *   - If all samples have w >= 1-eps -> cell is "AllInside", no
   *     subdivision.
-  *   - If samples are mixed -> cell is "Mixed", must be subdivided.
+  *   - If all samples have w <= eps -> cell is "AllOutside", no
+  *     subdivision.
+  *   - Otherwise (mixed, or w strictly in between near a gap of a dirty
+  *     curve) -> cell is "Mixed", must be subdivided.
+  *   - With setForceSubdivide(true) every cell is split (uniform grid).
   *   - Optional legacy behaviour: if a cell intersects any input edge
   *     geometrically, force subdivision regardless of the winding
   *     criterion (this allows reproducing the original edge-based
@@ -52,6 +54,8 @@ namespace Clobscode
                                                                      bool refineOnEdgeIntersect)
         :mSampleSize(s),
          mRefineOnEdgeIntersect(refineOnEdgeIntersect),
+         mForceSubdivide(false),
+         mTolerance(1e-3),
          mPolyline(nullptr),
          mPoints(nullptr),
          mIntersectionsVisitor(nullptr)
@@ -69,6 +73,13 @@ namespace Clobscode
     void WindingNumberSubdivisionVisitor::setPolyline(Polyline *geo)
     {
         mPolyline = geo;
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+    void WindingNumberSubdivisionVisitor::setForceSubdivide(bool force)
+    {
+        mForceSubdivide = force;
     }
 
     //--------------------------------------------------------------------------------
@@ -135,40 +146,45 @@ namespace Clobscode
         std::vector<double> wn_values;
         wn_values.reserve(s * s);
 
-        bool anyPositive = false;
-        bool anyZero = false;
+        // Generalized winding numbers (Tusqh): real valued, so a sample is
+        // "inside" when w >= 1-eps, "outside" when w <= eps, and anything
+        // in between (near a gap of a dirty curve) is ambiguous. Values
+        // are kept as they are (not binarized) so the cell's volume
+        // fraction is the paper's average of winding numbers.
+        bool anyInside = false;
+        bool anyOutside = false;
+        bool anyAmbiguous = false;
 
         for (unsigned int i = 0; i < s; ++i) {
             for (unsigned int j = 0; j < s; ++j) {
                 Point3D sample = q->getSamplePoint(i, j, *mPoints);
-                int wn = mPolyline->windingNumber(sample);
-                if (wn > 0) {
-                    anyPositive = true;
-                    wn_values.push_back(1.0);
+                double wn = mPolyline->generalizedWindingNumber(sample);
+                wn_values.push_back(wn);
+                if (wn >= 1.0 - mTolerance) {
+                    anyInside = true;
+                } else if (wn <= mTolerance) {
+                    anyOutside = true;
                 } else {
-                    anyZero = true;
-                    wn_values.push_back(0.0);
+                    anyAmbiguous = true;
                 }
             }
         }
 
-        if (!anyPositive && !anyZero) {
+        if (wn_values.empty()) {
             // Shouldn't happen with s>0.
             q->setWindingState(WindingState::Unknown);
             return false;
         }
 
-        if (anyPositive && !anyZero) {
-            q->setWindingState(WindingState::AllInside);
+        if (!anyAmbiguous && !(anyInside && anyOutside)) {
+            q->setWindingState(anyInside ? WindingState::AllInside
+                                         : WindingState::AllOutside);
             // Reuse the same machinery that WindingNumberVisitor uses so
             // that volume fraction / sample data are available downstream.
             q->computeVolumeFraction(wn_values);
-            return false;
-        }
-        if (!anyPositive && anyZero) {
-            q->setWindingState(WindingState::AllOutside);
-            q->computeVolumeFraction(wn_values);
-            return false;
+            // Uniform background grid (paper setting): keep splitting
+            // every cell; the caller stops at the maximum depth.
+            return mForceSubdivide;
         }
 
         // Mixed: must be subdivided per TUSQH. We still record the

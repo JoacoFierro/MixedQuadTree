@@ -106,6 +106,13 @@ namespace Clobscode
         mSampleSize = sampleSize;
         computeVolumeFractions(input, mSampleSize);
 
+        // TUSQH without -J: nothing downstream removes the exterior cells
+        // that windingSubdivide preserved for bridge-joining, so drop them
+        // here (with -V this is the paper's volume-fraction threshold).
+        if (useTusqh && !useSubgrid) {
+            dropExteriorCells();
+        }
+
         // TUSQH §3.3 sub-cell volume fractions + §3.4 archipelago resolution.
         // Both must run BEFORE removing surface quads because archipelago
         // detection needs the full quad connectivity.
@@ -306,6 +313,13 @@ namespace Clobscode
         // compute volume fractions using winding numbers with s x s samples
         mSampleSize = sampleSize;
         computeVolumeFractions(input, mSampleSize);
+
+        // TUSQH without -J: nothing downstream removes the exterior cells
+        // that windingSubdivide preserved for bridge-joining, so drop them
+        // here (with -V this is the paper's volume-fraction threshold).
+        if (useTusqh && !useSubgrid) {
+            dropExteriorCells();
+        }
 
         // TUSQH §3.3 sub-cell volume fractions + §3.4 archipelago resolution.
         // Both must run BEFORE removing surface quads because archipelago
@@ -1916,6 +1930,7 @@ namespace Clobscode
                                               refineOnEdgeIntersect);
         wnsv.setPolyline(&input);
         wnsv.setPoints(&points);
+        wnsv.setForceSubdivide(mUniformGrid);
 
         // We keep one IntersectionsVisitor around only when the legacy
         // criterion is requested.
@@ -3474,7 +3489,11 @@ namespace Clobscode
     // cells are kept in Quadrants so MapEdges retains the topology
     // between components, but they are skipped everywhere a mesh
     // entity is needed.
-    bool Mesher::isInteriorCell(const Quadrant &q) {
+    bool Mesher::isInteriorCell(const Quadrant &q) const {
+        if (mVfThreshold >= 0.0) {
+            return q.hasVolumeFraction() &&
+                   q.getVolumeFraction() >= mVfThreshold;
+        }
         switch (q.getWindingState()) {
             case WindingState::AllInside:
             case WindingState::Mixed:
@@ -3484,6 +3503,45 @@ namespace Clobscode
             default:
                 return false;
         }
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    void Mesher::dropExteriorCells()
+    {
+        vector<Quadrant> kept;
+        kept.reserve(Quadrants.size());
+        for (const auto &q : Quadrants) {
+            if (isInteriorCell(q)) kept.push_back(q);
+        }
+        const size_t dropped = Quadrants.size() - kept.size();
+
+        map<QuadEdge, EdgeInfo> newMapEdges;
+        for (unsigned int newIdx = 0; newIdx < kept.size(); ++newIdx) {
+            const auto &pi = kept[newIdx].getPointIndex();
+            for (unsigned int e = 0; e < pi.size(); ++e) {
+                QuadEdge ke(pi[e], pi[(e + 1) % pi.size()], true);
+                auto it = newMapEdges.find(ke);
+                if (it == newMapEdges.end()) {
+                    newMapEdges.emplace(ke, EdgeInfo(0, newIdx,
+                        std::numeric_limits<unsigned int>::max()));
+                } else {
+                    it->second[2] = newIdx;
+                }
+            }
+        }
+        MapEdges = std::move(newMapEdges);
+        Quadrants = std::move(kept);
+
+        for (auto &v : points) v.clearElements();
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            for (unsigned int vIdx : Quadrants[qi].getPointIndex()) {
+                if (vIdx < points.size()) points[vIdx].addElement(qi);
+            }
+        }
+        cout << "    * dropExteriorCells: dropped " << dropped
+             << " exterior cells, kept " << Quadrants.size() << "\n";
     }
 
     //--------------------------------------------------------------------------------

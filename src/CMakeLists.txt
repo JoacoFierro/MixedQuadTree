@@ -13,7 +13,7 @@ endif()
 
 #set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 
-set(SOURCE_FILES Main
+set(CORE_FILES
         Point3D Polyline PolyEdge  Quadrant QuadEdge EdgeInfo
 	QuadTransition QuadSurfTemplate
         Mesher GridMesher MeshPoint SubgridSampler
@@ -37,7 +37,17 @@ set(SOURCE_FILES Main
         Visitors/OneIrregularVisitor
         )
 
-add_executable(mesher_roi ${SOURCE_FILES})
+# Everything but Main goes into a static library shared by the mesher and
+# the unit tests.
+add_library(mesher_core STATIC ${CORE_FILES})
+add_executable(mesher_roi Main)
+target_link_libraries(mesher_roi mesher_core)
+
+# Unit tests: build with the mesher, run with `ctest` from the build dir.
+enable_testing()
+add_executable(test_winding tests/test_winding.cpp)
+target_link_libraries(test_winding mesher_core)
+add_test(NAME winding COMMAND test_winding)
 
 # obsolete 3D files to be removed
 

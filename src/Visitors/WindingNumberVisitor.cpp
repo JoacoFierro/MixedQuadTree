@@ -79,7 +79,7 @@ namespace Clobscode
         for (unsigned int i = 0; i < s; ++i) {
             for (unsigned int j = 0; j < s; ++j) {
                 Point3D sample = q->getSamplePoint(i, j, *mPoints);
-                double wn = mPolyline->windingNumber(sample);
+                double wn = mPolyline->generalizedWindingNumber(sample);
                 wn_values.push_back(wn);
             }
         }

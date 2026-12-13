@@ -22,8 +22,8 @@
   * @version 0.1
   * @brief Visitor that decides whether a quadrant must be subdivided based
   *        on the TUSQH criterion: a cell is subdivided only when its s x s
-  *        sample points do not all agree on being inside (winding number > 0)
-  *        or outside (winding number == 0) the input domain.
+  *        sample points do not all agree on being inside (generalized
+  *        winding number ~1) or outside (~0) the input domain.
   *
   *        Reference:
   *          "Tusqh: Topological Control of Volume-Fraction Meshes Near Small
@@ -62,6 +62,10 @@ namespace Clobscode
 
         void setPoints(vector<MeshPoint> *mp);
 
+        // When true, every cell is subdivided (after being classified),
+        // which yields the uniform background grid used in the paper.
+        void setForceSubdivide(bool force);
+
         // Optional: if provided, a quadrant that intersects the Polyline
         // geometrically will always be refined (legacy criterion).
         // The IntersectionsVisitor::select_edges=true is what is used here.
@@ -72,6 +76,9 @@ namespace Clobscode
 
         unsigned int mSampleSize;
         bool mRefineOnEdgeIntersect;
+        bool mForceSubdivide;
+        // Samples with eps < w < 1-eps are ambiguous (generalized WN).
+        double mTolerance;
         Polyline *mPolyline;
         vector<MeshPoint> *mPoints;
         IntersectionsVisitor *mIntersectionsVisitor;

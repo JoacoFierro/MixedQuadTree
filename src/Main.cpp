@@ -125,6 +125,12 @@ void endMsg(){
     cerr << "           2 = on (regular + hanging nodes, full paper-faithful).\n";
     cerr << "       Only meaningful with -J (uses sub-cell VF at vertices).\n";
     // ----- Modificado por Joaquin Fierro --------------
+    cerr << "    -V t Tusqh volume-fraction threshold in [0,1]: keep the cells\n";
+    cerr << "       whose volume fraction (average of generalized winding\n";
+    cerr << "       numbers of their samples) is >= t. Also the default for\n";
+    cerr << "       -F, and sets -n 4 unless -n is given. Use with -T.\n";
+    cerr << "    -U Uniform background grid: with -T, split every cell down to\n";
+    cerr << "       the maximum level (the paper's fixed grid).\n";
     cerr << "    -h activate persistent homology proyect\n";
     // ------- Fin modificacion --------
 }
@@ -262,6 +268,11 @@ int main(int argc,char** argv){
     // Pinch detection mode (paper TUSQH §3.4). 0 = off, 1 = regular
     // 2x2 vertices only, 2 = include hanging-node cases.
     unsigned int pinchDetectionMode = 0;
+    // Tusqh volume-fraction threshold (-V); negative means not given.
+    double vfThreshold = -1.0;
+    bool uniformGrid = false;
+    bool joinThresholdGiven = false;
+    bool sampleSizeGiven = false;
     // ----- Modificado por Joaquin Fierro --------------
     bool Aliasing = false;
     // ----- Fin modificacion
@@ -298,6 +309,7 @@ int main(int argc,char** argv){
             case 'T':
             case 'E':
             case 'J':
+            case 'U':
                 inout = true;
                 break;
             default:
@@ -348,6 +360,7 @@ int main(int argc,char** argv){
                 break;
             case 'F':
                 subgridJoinThreshold = std::atof(argv[i+1]);
+                joinThresholdGiven = true;
                 if (subgridJoinThreshold < 0.0 || subgridJoinThreshold > 1.0) {
                     cerr << "Warning: -F threshold " << subgridJoinThreshold
                          << " outside [0,1]; clamping\n";
@@ -371,6 +384,18 @@ int main(int argc,char** argv){
                     pinchDetectionMode = 2;
                 }
                 i++;
+                break;
+            case 'V':
+                vfThreshold = std::atof(argv[i+1]);
+                if (vfThreshold < 0.0 || vfThreshold > 1.0) {
+                    cerr << "Warning: -V threshold " << vfThreshold
+                         << " outside [0,1]; clamping\n";
+                    vfThreshold = std::max(0.0, std::min(1.0, vfThreshold));
+                }
+                i++;
+                break;
+            case 'U':
+                uniformGrid = true;
                 break;
             case 't': //test polyline
                 for (uint i=0;i<inputs.size();++i) {
@@ -551,6 +576,7 @@ int main(int argc,char** argv){
                 break;
             case 'n':
                 mSampleSize = atoi(argv[i+1]);
+                sampleSizeGiven = true;
                 i++;
                 break;
             default:
@@ -585,6 +611,20 @@ int main(int argc,char** argv){
     //Generate the mesh following the above constraints.
 	Clobscode::Mesher mesher;
     std::shared_ptr<Clobscode::FEMesh> output;
+
+    if (vfThreshold >= 0.0) {
+        if (!useTusqh) {
+            cerr << "Warning: -V only applies to the TUSQH pipeline (-T); ignored\n";
+        }
+        if (!joinThresholdGiven) subgridJoinThreshold = vfThreshold;
+        if (!sampleSizeGiven) mSampleSize = 4;
+        cout << "Tusqh volume-fraction threshold " << vfThreshold
+             << " (sub-cell threshold " << subgridJoinThreshold
+             << ", " << mSampleSize << "x" << mSampleSize
+             << " samples per cell)\n";
+    }
+    mesher.setVolumeFractionThreshold(useTusqh ? vfThreshold : -1.0);
+    mesher.setUniformGrid(useTusqh && uniformGrid);
     
     //Boundary: add in first position a Region dedicated to handle correctly the boundary
     //see if force rotation enable

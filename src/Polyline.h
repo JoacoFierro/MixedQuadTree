@@ -71,6 +71,17 @@ namespace Clobscode
         virtual int crossingNumber(const Point3D &P) const;
         // =0 only when P is outside
         virtual int windingNumber(const Point3D &P) const;
+        // Generalized winding number (Jacobson et al. 2013), as used by
+        // Tusqh: (1/2pi) * sum of the signed angles subtended by every
+        // edge. Real valued: 1 inside / 0 outside a closed curve, and in
+        // between near gaps of open (dirty) curves. Computed exactly but
+        // in O(edges) cheap operations by splitting the edges into
+        // directed chains: each chain contributes the integer winding of
+        // the chain closed by the segment end->start, minus the angle of
+        // that closing segment.
+        virtual double generalizedWindingNumber(const Point3D &P) const;
+        // Reference implementation, one atan2 per edge. For tests only.
+        virtual double generalizedWindingNumberBruteForce(const Point3D &P) const;
 
         virtual bool pointIsInMesh(const Point3D &pPoint) const;
 		virtual bool pointIsInMesh(const Point3D & pPoint, 
@@ -156,6 +167,12 @@ namespace Clobscode
 		
         //bounding box of this surface mesh
         vector<double> bounds;
+        // Directed chains (vertex index sequences) covering every edge
+        // once, built lazily for generalizedWindingNumber. A chain is
+        // closed when its first and last vertex are the same.
+        mutable vector<vector<unsigned int> > mWindingChains;
+        mutable bool mWindingChainsBuilt = false;
+        void buildWindingChains() const;
     };
 	
     inline void Polyline::update() {

@@ -74,8 +74,8 @@ namespace Clobscode
                 double x = vertexPos[0] - halfSide + (i + 0.5) * step;
                 double y = vertexPos[1] - halfSide + (j + 0.5) * step;
                 Point3D sample(x, y, 0.0);
-                int wn = input.windingNumber(sample);
-                r.windingNumbers.push_back(static_cast<double>(wn));
+                double wn = input.generalizedWindingNumber(sample);
+                r.windingNumbers.push_back(wn);
             }
         }
 
@@ -138,8 +138,8 @@ namespace Clobscode
                 double x = mx + u * ax + v * px;
                 double y = my + u * ay + v * py;
                 Point3D sample(x, y, 0.0);
-                int wn = input.windingNumber(sample);
-                r.windingNumbers.push_back(static_cast<double>(wn));
+                double wn = input.generalizedWindingNumber(sample);
+                r.windingNumbers.push_back(wn);
             }
         }
 
