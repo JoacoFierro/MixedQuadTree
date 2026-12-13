@@ -11,7 +11,8 @@ volume-fraction persistence with tusqh_persistence.py. One mesher run gives
 the Betti numbers at every threshold, so the sweep is cheap.
 
 The paper (Fig. 7, Chesapeake Bay) reports B0/B1 = 4/2, 1/7, 1/12 at
-thresholds 50%, 15%, 1%, and says a single component appears at 12.5%.
+thresholds 50%, 15%, 1%. (Its 12.5% single-component remark is about The
+Bronco Buster, not Chesapeake; 12.5% is still reported for reference.)
 Each resolution gets a distance sum |B0-B0*| + |B1-B1*| over those targets.
 
 usage: tusqh_resolution_sweep.py --mesher build/mesher_roi --out DIR
