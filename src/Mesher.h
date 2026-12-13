@@ -127,6 +127,9 @@ namespace Clobscode
         // Uniform background grid (-U): TUSQH splits every cell down to the
         // maximum level instead of only the ambiguous ones.
         virtual void setUniformGrid(bool uniform) { mUniformGrid = uniform; }
+        // Background grid (-G): n square cells across the shorter side of
+        // the input bounding box. 0 keeps the legacy root grid.
+        virtual void setRootCells(unsigned int n) { mRootCells = n; }
 
 	protected:
         
@@ -211,6 +214,9 @@ namespace Clobscode
                                        unsigned int minSegmentsForTrigger=100);
 
         virtual void computeVolumeFractions(Polyline &input, unsigned int sampleSize);
+        // NAME_vf.txt: "xmin ymin xmax ymax vf" per cell (uniform grid only),
+        // for the persistence curves of scripts/tusqh_persistence.py.
+        virtual void writeVolumeFractions(const string &name) const;
 
         // TUSQH §3.3 (sub-cell volume fractions). Computes the mean
         // winding number of an s x s sample grid inside a fictitious
@@ -422,6 +428,7 @@ namespace Clobscode
         unsigned int mSampleSize;
         double mVfThreshold = -1.0;
         bool mUniformGrid = false;
+        unsigned int mRootCells = 0;
 
         // Per-edge sub-cell volume fraction. Kept in a side map to
         // avoid disturbing the on-disk format of EdgeInfo (used by

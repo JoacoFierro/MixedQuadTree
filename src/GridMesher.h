@@ -47,6 +47,11 @@ namespace Clobscode
                                     vector<double> &all_x,
                                     vector<double> &all_y);
 		
+        // n square cells across the shorter side, centred on the bounds.
+        virtual void generatePoints(vector<double> &bounds, unsigned int n,
+                                    vector<double> &all_x,
+                                    vector<double> &all_y);
+
 		virtual void generateMesh(vector<double> &all_x,
 						vector<double> &all_y,
 						vector<MeshPoint> &points,

@@ -130,7 +130,11 @@ void endMsg(){
     cerr << "       numbers of their samples) is >= t. Also the default for\n";
     cerr << "       -F, and sets -n 4 unless -n is given. Use with -T.\n";
     cerr << "    -U Uniform background grid: with -T, split every cell down to\n";
-    cerr << "       the maximum level (the paper's fixed grid).\n";
+    cerr << "       the maximum level (the paper's fixed grid). Also writes\n";
+    cerr << "       NAME_vf.txt with every cell's volume fraction.\n";
+    cerr << "    -G n Background grid with n square cells across the shorter\n";
+    cerr << "       side of the input bounding box (default: 1 cell, then\n";
+    cerr << "       2^a after -a levels). With -U -a 0 this gives any grid size.\n";
     cerr << "    -h activate persistent homology proyect\n";
     // ------- Fin modificacion --------
 }
@@ -271,6 +275,7 @@ int main(int argc,char** argv){
     // Tusqh volume-fraction threshold (-V); negative means not given.
     double vfThreshold = -1.0;
     bool uniformGrid = false;
+    unsigned int rootCells = 0;
     bool joinThresholdGiven = false;
     bool sampleSizeGiven = false;
     // ----- Modificado por Joaquin Fierro --------------
@@ -396,6 +401,10 @@ int main(int argc,char** argv){
                 break;
             case 'U':
                 uniformGrid = true;
+                break;
+            case 'G':
+                rootCells = (unsigned int)std::max(0, atoi(argv[i+1]));
+                i++;
                 break;
             case 't': //test polyline
                 for (uint i=0;i<inputs.size();++i) {
@@ -625,6 +634,7 @@ int main(int argc,char** argv){
     }
     mesher.setVolumeFractionThreshold(useTusqh ? vfThreshold : -1.0);
     mesher.setUniformGrid(useTusqh && uniformGrid);
+    mesher.setRootCells(rootCells);
     
     //Boundary: add in first position a Region dedicated to handle correctly the boundary
     //see if force rotation enable

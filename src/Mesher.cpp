@@ -105,6 +105,9 @@ namespace Clobscode
         // compute volume fractions using winding numbers with s x s samples
         mSampleSize = sampleSize;
         computeVolumeFractions(input, mSampleSize);
+        if (useTusqh && mUniformGrid) {
+            writeVolumeFractions(name);
+        }
 
         // TUSQH without -J: nothing downstream removes the exterior cells
         // that windingSubdivide preserved for bridge-joining, so drop them
@@ -156,7 +159,14 @@ namespace Clobscode
         }
 #endif
 
-        projectCloseToBoundaryNodes(input);
+        // With a Tusqh volume-fraction threshold (-V, no -J) the threshold
+        // alone decides which cells form the mesh (paper Fig. 7): do not
+        // move nodes onto the input nor re-decide cells with the legacy
+        // inside test, which would undo dropExteriorCells().
+        const bool vfDecides = useTusqh && mVfThreshold >= 0.0 && !useSubgrid;
+        if (!vfDecides) {
+            projectCloseToBoundaryNodes(input);
+        }
 
 #if (VTKOUT==true) //CL Debbuging
         {
@@ -168,7 +178,9 @@ namespace Clobscode
         }
 #endif
         
-        removeOnSurfaceSafe(input);
+        if (!vfDecides) {
+            removeOnSurfaceSafe(input);
+        }
         
         //update element and node info.
         linkElementsToNodes();
@@ -313,6 +325,9 @@ namespace Clobscode
         // compute volume fractions using winding numbers with s x s samples
         mSampleSize = sampleSize;
         computeVolumeFractions(input, mSampleSize);
+        if (useTusqh && mUniformGrid) {
+            writeVolumeFractions(name);
+        }
 
         // TUSQH without -J: nothing downstream removes the exterior cells
         // that windingSubdivide preserved for bridge-joining, so drop them
@@ -385,7 +400,14 @@ namespace Clobscode
         }
 #endif
 
-        projectCloseToBoundaryNodes(input);
+        // With a Tusqh volume-fraction threshold (-V, no -J) the threshold
+        // alone decides which cells form the mesh (paper Fig. 7): do not
+        // move nodes onto the input nor re-decide cells with the legacy
+        // inside test, which would undo dropExteriorCells().
+        const bool vfDecides = useTusqh && mVfThreshold >= 0.0 && !useSubgrid;
+        if (!vfDecides) {
+            projectCloseToBoundaryNodes(input);
+        }
         
 #if (VTKOUT==true)         //CL Debbuging
         {
@@ -397,7 +419,9 @@ namespace Clobscode
         }
 #endif
 
-        removeOnSurfaceSafe(input);
+        if (!vfDecides) {
+            removeOnSurfaceSafe(input);
+        }
         
         //update element and node info.
         linkElementsToNodes();
@@ -497,7 +521,11 @@ namespace Clobscode
         auto start_time = chrono::high_resolution_clock::now();
         
         GridMesher gm;
-        gm.generatePoints(input.getBounds(),all_x,all_y);
+        if (mRootCells > 0) {
+            gm.generatePoints(input.getBounds(),mRootCells,all_x,all_y);
+        } else {
+            gm.generatePoints(input.getBounds(),all_x,all_y);
+        }
         gm.generateMesh(all_x,all_y,points,elements);
         // ------ Modificado por Joaquin Fierro ------------
         gm.generateMesh(all_x,all_y,BackPoints,elements);
@@ -516,7 +544,10 @@ namespace Clobscode
             //if (o.checkIntersections(input,points)) {
             iv.setPolyline(input);
             iv.setPoints(points);
-            if (o.accept(&iv)) {
+            // a uniform grid (-U) keeps every cell: with a fine root grid
+            // (-G) many cells lie fully inside or outside the input
+            bool keep = o.accept(&iv) || mUniformGrid;
+            if (keep) {
                 EdgeVisitor::insertEdges(&o,MapEdges);
                 EdgeVisitor::insertEdges(&o,BackMapEdges); //Cambios hechos por Joaquin
                 Quadrants.push_back(o);
@@ -2504,6 +2535,32 @@ namespace Clobscode
             VolumeFractionVTKWriter::writeWindingState(tmp_name, Quadrants, points);
         }
 #endif
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    void Mesher::writeVolumeFractions(const string &name) const
+    {
+        string fname = name + "_vf.txt";
+        FILE *f = fopen(fname.c_str(), "w");
+        if (!f) {
+            cerr << "  Warning: cannot write " << fname << endl;
+            return;
+        }
+        fprintf(f, "# xmin ymin xmax ymax volume_fraction (%zu cells)\n",
+                Quadrants.size());
+        for (const auto &q : Quadrants) {
+            double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+            for (unsigned int idx : q.getPointIndex()) {
+                const Point3D &p = points[idx].getPoint();
+                x0 = std::min(x0, p[0]); x1 = std::max(x1, p[0]);
+                y0 = std::min(y0, p[1]); y1 = std::max(y1, p[1]);
+            }
+            fprintf(f, "%.10g %.10g %.10g %.10g %.10g\n", x0, y0, x1, y1,
+                    q.getVolumeFraction());
+        }
+        fclose(f);
     }
 
     //--------------------------------------------------------------------------------

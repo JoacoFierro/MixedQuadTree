@@ -24,6 +24,8 @@
 **/
 
 #include "GridMesher.h"
+#include <algorithm>
+#include <cmath>
 
 namespace Clobscode
 {
@@ -69,6 +71,24 @@ namespace Clobscode
 		generateVector(all_y,bounds[1],bounds[4],step);
 	}
 	
+    void GridMesher::generatePoints(vector<double> &bounds, unsigned int n,
+                                    vector<double> &all_x,
+                                    vector<double> &all_y){
+        double dx = bounds[3]-bounds[0], dy = bounds[4]-bounds[1];
+        // same 1% margin as the legacy grid, so the input never lies on
+        // the outer boundary
+        double step = 1.01*std::min(dx,dy)/n;
+        for (int axis=0; axis<2; axis++) {
+            double lo = bounds[axis], hi = bounds[axis+3];
+            unsigned int cells = (unsigned int)std::ceil((hi-lo)*1.01/step);
+            if (cells < n && axis==(dx<=dy?0:1)) cells = n;
+            double start = (lo+hi)/2 - cells*step/2;
+            vector<double> &c = axis==0 ? all_x : all_y;
+            c.clear();
+            for (unsigned int k=0; k<=cells; k++) c.push_back(start+k*step);
+        }
+    }
+
     void GridMesher::generateMesh(vector<double> &all_x,
                                   vector<double> &all_y,
                                   vector<MeshPoint> &points,
