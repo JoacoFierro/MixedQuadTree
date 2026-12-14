@@ -19,7 +19,8 @@ Connectivity rules (columns B0_<rule>):
   subgrid  face neighbours connect iff the edge sub-cell VF >= t, pinches iff
            the vertex sub-cell VF >= t (the appendix's argument: cells shifted
            by l/2 decide).
-  J        (mesher --subgrid) components of the final -J -P 1 mesh.
+  J        (mesher --subgrid) components of the final -J -P MODE mesh
+           (Jpinchfree = 1 if no pinch is left in it).
 Sub-cell VFs use a fictitious cell of side l centred on the vertex / edge.
 
 Volume fractions come from exact polygon clipping (--mode exact) or from the
@@ -167,10 +168,16 @@ def read_vtk(path):
     return P, C
 
 
-def mesh_components(P, C):
+def mesh_components(P, C, vertices=False):
     """Components of a polygon mesh; elements touching along a segment of
-    positive length are connected (handles hanging nodes)."""
+    positive length are connected (handles hanging nodes). With vertices,
+    elements sharing a node are connected too: the count drops below the
+    plain one iff some pinch joins two components."""
     uf = UF()
+    if vertices:
+        for ci, c in enumerate(C):
+            for v in c:
+                uf.union(("v", v), ci)
     if not C:
         return 0
     tol = 1e-9 * max(1.0, max(abs(c) for p in P for c in p))
@@ -196,7 +203,7 @@ def mesh_components(P, C):
     return len({uf.find(i) for i in range(len(C))})
 
 
-def mesher_run(mesher, L, theta, off, n, t, s, d, subgrid):
+def mesher_run(mesher, L, theta, off, n, t, s, d, subgrid, pmode=1):
     ell = 1.01 * W / n            # GridMesher -G step
     A, B = pieces(L, theta, off, ell)
     name = os.path.join(d, f"g_L{L:.4f}_a{math.degrees(theta):.1f}_o{off:.3f}")
@@ -204,7 +211,7 @@ def mesher_run(mesher, L, theta, off, n, t, s, d, subgrid):
     cmd = [mesher, "-p", name + ".poly", "-T", "-U", "-G", str(n), "-a", "0",
            "-V", str(t), "-n", str(s), "-u", name]
     if subgrid:
-        cmd += ["-J", "-K", str(s), "-F", str(t), "-P", "1", "-L", "1", "-v"]
+        cmd += ["-J", "-K", str(s), "-F", str(t), "-P", str(pmode), "-L", "1", "-v"]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     cells = []
     with open(name + "_vf.txt") as f:
@@ -218,7 +225,9 @@ def mesher_run(mesher, L, theta, off, n, t, s, d, subgrid):
     grid = {(round((x0 - ox) / h), round((y0 - oy) / h)): vf for x0, y0, vf in cells}
     out = {"8": components(grid, t, "8"), "4": components(grid, t, "4")}
     if subgrid:
-        out["J"] = mesh_components(*read_vtk(name + ".vtk"))
+        P, C = read_vtk(name + ".vtk")
+        out["J"] = mesh_components(P, C)
+        out["Jpinchfree"] = int(mesh_components(P, C, vertices=True) == out["J"])
     base = os.path.basename(name)
     for fn in os.listdir(d):
         if fn.startswith(base):
@@ -258,7 +267,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--mode", choices=["exact", "mesher"], default="exact")
-    ap.add_argument("--subgrid", action="store_true", help="mesher mode: also run -J -P 1")
+    ap.add_argument("--subgrid", action="store_true", help="mesher mode: also run -J -P MODE")
+    ap.add_argument("--pinch-mode", type=int, default=1, help="-P value for --subgrid (1 or 3)")
     ap.add_argument("--mesher", default="build/mesher_roi")
     ap.add_argument("--cells", type=int, default=20, help="n cells across the frame")
     ap.add_argument("--threshold", type=float, default=0.5)
@@ -291,7 +301,7 @@ def main():
         else:
             ell = 1.01 * W / a.cells
             res = mesher_run(a.mesher, r * ell, math.radians(th), o, a.cells,
-                             a.threshold, a.samples, a.out, a.subgrid)
+                             a.threshold, a.samples, a.out, a.subgrid, a.pinch_mode)
         row = {"L_over_l": r, "angle_deg": th, "offset": o}
         row.update({"B0_" + k: v for k, v in res.items()})
         return row
@@ -304,10 +314,13 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader(); w.writerows(rows)
     summarize(rows, ratios, rules, tag, a.out)
+    if a.mode == "mesher" and a.subgrid:
+        bad = sum(1 for r in rows if not r["B0_Jpinchfree"])
+        print(f"[{tag}] meshes with a pinch left: {bad} of {len(rows)}")
 
 
 LABELS = {"8": "pinch conecta", "4": "pinch separa", "pinch": "pinch según VF vértice",
-          "subgrid": "subceldas (arista+vértice)", "J": "malla -J -P 1"}
+          "subgrid": "subceldas (arista+vértice)", "J": "malla -J"}
 
 
 def plot(out_svg, runs_csvs, labels):
@@ -337,7 +350,7 @@ def plot(out_svg, runs_csvs, labels):
     for path, lab in zip(runs_csvs, labels):
         path, _, only = path.partition("@")     # RUNS.csv@rule1,rule2
         rows = list(csv.DictReader(open(path)))
-        rules = [c[3:] for c in rows[0] if c.startswith("B0_")]
+        rules = [c[3:] for c in rows[0] if c.startswith("B0_") and c != "B0_Jpinchfree"]
         if only:
             rules = [r for r in only.split(",") if r in rules]
         for rule in rules:

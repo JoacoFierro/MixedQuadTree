@@ -25,6 +25,7 @@
 
 #include "Mesher.h"
 #include <tuple>
+#include <array>
 #include <math.h>
 #include <iomanip>
 #include <queue>
@@ -130,7 +131,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, omaxrl, Aliasing);
-            if (mPinchMode > 0) {
+            if (mPinchMode == 3) {
+                resolveSubcellCuts(subgridJoinThreshold);
+            } else if (mPinchMode > 0) {
                 resolvePinches(subgridJoinThreshold);
             }
         }
@@ -377,7 +380,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, rl, Aliasing);
-            if (mPinchMode > 0) {
+            if (mPinchMode == 3) {
+                resolveSubcellCuts(subgridJoinThreshold);
+            } else if (mPinchMode > 0) {
                 resolvePinches(subgridJoinThreshold);
             }
         }
@@ -3622,7 +3627,7 @@ namespace Clobscode
         for (unsigned int newIdx = 0; newIdx < Quadrants.size(); ++newIdx) {
             const auto &pi = Quadrants[newIdx].getPointIndex();
             for (unsigned int e = 0; e < pi.size(); ++e) {
-                QuadEdge ke(pi[e], pi[(e + 1) % pi.size()], true);
+                QuadEdge ke(pi[e], pi[(e + 1) % pi.size()]);
                 auto it = newMapEdges.find(ke);
                 if (it == newMapEdges.end()) {
                     newMapEdges.emplace(ke, EdgeInfo(0, newIdx,
@@ -3839,6 +3844,237 @@ namespace Clobscode
              << nConnect << " connected, " << nSeparate << " separated, "
              << cut.size() << " cells cut, " << added << " complement cells added";
         if (skipped) cout << ", " << skipped << " skipped (finer cells nearby)";
+        cout << ", " << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
+             << " ms\n";
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
+    void Mesher::resolveSubcellCuts(double joinThreshold)
+    {
+        auto start_time = chrono::high_resolution_clock::now();
+        if (Quadrants.empty()) return;
+        typedef long long ll;
+
+        struct Box { double x0, y0, h; };
+        vector<Box> box(Quadrants.size());
+        double hmin = std::numeric_limits<double>::max();
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            double x0 = 1e300, y0 = 1e300, x1 = -1e300;
+            for (unsigned int v : Quadrants[qi].getPointIndex()) {
+                const Point3D &p = points[v].getPoint();
+                x0 = std::min(x0, p[0]); y0 = std::min(y0, p[1]);
+                x1 = std::max(x1, p[0]);
+            }
+            box[qi] = {x0, y0, x1 - x0};
+            hmin = std::min(hmin, x1 - x0);
+        }
+        const double eps = hmin * 1e-6;
+        double rx0 = 1e300, ry0 = 1e300, rx1 = -1e300, ry1 = -1e300;
+        for (const auto &mp : points) {
+            rx0 = std::min(rx0, mp.getPoint()[0]); rx1 = std::max(rx1, mp.getPoint()[0]);
+            ry0 = std::min(ry0, mp.getPoint()[1]); ry1 = std::max(ry1, mp.getPoint()[1]);
+        }
+        auto key = [&](double x, double y) {
+            return std::make_pair(std::llround(x / eps), std::llround(y / eps));
+        };
+        map<pair<ll, ll>, unsigned int> pointAt;
+        for (unsigned int i = 0; i < points.size(); ++i) {
+            pointAt[key(points[i].getPoint()[0], points[i].getPoint()[1])] = i;
+        }
+        auto pointIndex = [&](double x, double y) {
+            auto k = key(x, y);
+            auto it = pointAt.find(k);
+            if (it != pointAt.end()) return it->second;
+            points.push_back(MeshPoint(Point3D(x, y, 0.0)));
+            pointAt[k] = points.size() - 1;
+            return (unsigned int)(points.size() - 1);
+        };
+        // kept cell by (lower-left, size)
+        map<std::tuple<ll, ll, ll>, unsigned int> cellAt;
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            auto k = key(box[qi].x0, box[qi].y0);
+            cellAt[std::make_tuple(k.first, k.second, std::llround(box[qi].h / eps))] = qi;
+        }
+        auto cellOf = [&](double x0, double y0, double h) -> int {
+            auto k = key(x0, y0);
+            auto it = cellAt.find(std::make_tuple(k.first, k.second, std::llround(h / eps)));
+            return it == cellAt.end() ? -1 : (int)it->second;
+        };
+        auto occupied = [&](double x0, double y0, double h) {
+            for (const Box &b : box) {
+                if (b.x0 < x0 + h - eps && x0 < b.x0 + b.h - eps &&
+                    b.y0 < y0 + h - eps && y0 < b.y0 + b.h - eps) return true;
+            }
+            return false;
+        };
+        auto edgeVF = [&](unsigned int a, unsigned int b, double &vf) {
+            for (const QuadEdge &e : {QuadEdge(a, b), QuadEdge(a, b, true), QuadEdge(b, a, true)}) {
+                auto it = mEdgeSubcellVF.find(e);
+                if (it != mEdgeSubcellVF.end()) { vf = it->second.volumeFraction; return true; }
+            }
+            return false;
+        };
+
+        // Pieces of each cell: side k (0 bottom, 1 right, 2 top, 3 left)
+        // and corner k (0 SW, 1 SE, 2 NE, 3 NW). Corner k lies between
+        // sides k-1 and k.
+        vector<std::array<bool, 4>> keepSide(Quadrants.size()), keepCorner(Quadrants.size());
+        for (auto &a : keepSide) a.fill(true);
+        for (auto &a : keepCorner) a.fill(true);
+        vector<bool> touched(Quadrants.size(), false);
+
+        // 1. Separated edges between face neighbours of the same size.
+        set<pair<unsigned int, unsigned int>> sepEdge;
+        unsigned int nSepEdges = 0;
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            const Box &A = box[qi];
+            // right neighbour (side 1 / its side 3), top neighbour (side 2 / its side 0)
+            for (int side : {1, 2}) {
+                int nb = side == 1 ? cellOf(A.x0 + A.h, A.y0, A.h) : cellOf(A.x0, A.y0 + A.h, A.h);
+                if (nb < 0) continue;
+                double ex0 = side == 1 ? A.x0 + A.h : A.x0, ey0 = side == 1 ? A.y0 : A.y0 + A.h;
+                double ex1 = A.x0 + A.h, ey1 = A.y0 + A.h;
+                unsigned int pa = pointIndex(ex0, ey0), pb = pointIndex(ex1, ey1);
+                double vf;
+                if (!edgeVF(pa, pb, vf) || vf >= joinThreshold) continue;
+                sepEdge.insert({std::min(pa, pb), std::max(pa, pb)});
+                keepSide[qi][side] = false; touched[qi] = true;
+                keepSide[nb][(side + 2) % 4] = false; touched[nb] = true;
+                ++nSepEdges;
+            }
+        }
+
+        // 2. Each vertex: which corner pieces around it are filled.
+        map<unsigned int, vector<unsigned int>> corners;
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            for (unsigned int v : Quadrants[qi].getPointIndex()) corners[v].push_back(qi);
+        }
+        map<std::tuple<ll, ll, ll>, pair<std::array<double, 3>, set<int>>> grow;
+        unsigned int nCut = 0, nJoin = 0, nConflict = 0, nSkipped = 0;
+        for (auto &kv : corners) {
+            unsigned int c = kv.first;
+            double h = box[kv.second[0]].h;
+            bool same = true;
+            for (unsigned int qi : kv.second) same = same && std::fabs(box[qi].h - h) <= eps;
+            if (!same) { ++nSkipped; continue; }
+            const double cx = points[c].getPoint()[0], cy = points[c].getPoint()[1];
+            // slots CCW: 0 SW, 1 SE, 2 NE, 3 NW (lower-left corners)
+            const double sx[4] = {cx - h, cx, cx, cx - h}, sy[4] = {cy - h, cy - h, cy, cy};
+            int cell[4]; bool freeSlot[4];
+            bool irregular = false;
+            for (int s = 0; s < 4; ++s) {
+                cell[s] = cellOf(sx[s], sy[s], h);
+                freeSlot[s] = false;
+                if (cell[s] < 0) {
+                    bool inside = sx[s] >= rx0 - eps && sy[s] >= ry0 - eps &&
+                                  sx[s] + h <= rx1 + eps && sy[s] + h <= ry1 + eps;
+                    if (inside && occupied(sx[s], sy[s], h)) irregular = true;
+                    freeSlot[s] = inside && !irregular;
+                }
+            }
+            if (irregular) { ++nSkipped; continue; }
+            // edge e_s between slots s and s+1, other endpoint
+            const double ox[4] = {cx, cx + h, cx, cx - h}, oy[4] = {cy - h, cy, cy + h, cy};
+            bool sep[4];
+            for (int s = 0; s < 4; ++s) {
+                sep[s] = false;
+                if (cell[s] < 0 || cell[(s + 1) % 4] < 0) continue;
+                unsigned int o = pointIndex(ox[s], oy[s]);
+                sep[s] = sepEdge.count({std::min(c, o), std::max(c, o)}) > 0;
+            }
+            bool fill[4];
+            for (int s = 0; s < 4; ++s)
+                fill[s] = cell[s] >= 0 && !sep[(s + 3) % 4] && !sep[s];
+            bool vertexIn = points[c].hasSubcellVolumeFraction() &&
+                            points[c].getSubcellVolumeFraction() >= joinThreshold;
+            for (int p = 0; p < 2; ++p) {
+                int q = p + 2, m1 = p + 1, m2 = (p + 3) % 4;
+                if (cell[p] < 0 || cell[q] < 0) continue;
+                // already joined through a face neighbour at this vertex?
+                // (edge s joins slots s and s+1)
+                bool via = (cell[m1] >= 0 && !sep[p] && !sep[m1]) ||
+                           (cell[m2] >= 0 && !sep[q] && !sep[m2]);
+                if (via) continue;
+                if (vertexIn) {
+                    // connect the diagonal pair through the empty slot(s)
+                    if (freeSlot[m1] || freeSlot[m2]) {
+                        fill[p] = fill[q] = true;
+                        if (freeSlot[m1]) fill[m1] = true;
+                        if (freeSlot[m2]) fill[m2] = true;
+                        ++nJoin;
+                        continue;
+                    }
+                    ++nConflict;
+                }
+                if (fill[p] && fill[q] && !fill[m1] && !fill[m2]) {
+                    // the two pieces would meet only at the vertex
+                    fill[p] = fill[q] = false;
+                    ++nCut;
+                }
+            }
+            for (int s = 0; s < 4; ++s) {
+                int corner = (s + 2) % 4;   // where c sits in the slot's square
+                if (cell[s] >= 0 && !fill[s]) {
+                    keepCorner[cell[s]][corner] = false; touched[cell[s]] = true;
+                } else if (cell[s] < 0 && fill[s]) {
+                    auto k = key(sx[s], sy[s]);
+                    auto &g = grow[std::make_tuple(k.first, k.second, std::llround(h / eps))];
+                    g.first = {sx[s], sy[s], h};
+                    g.second.insert(corner);
+                }
+            }
+        }
+
+        // 3. Rebuild the touched cells from their 3x3 pieces.
+        auto piece = [&](double x0, double y0, double h, int i, int j) {
+            double t = h / 3;
+            return vector<unsigned int>{pointIndex(x0 + i * t, y0 + j * t),
+                                        pointIndex(x0 + (i + 1) * t, y0 + j * t),
+                                        pointIndex(x0 + (i + 1) * t, y0 + (j + 1) * t),
+                                        pointIndex(x0 + i * t, y0 + (j + 1) * t)};
+        };
+        const int sideIJ[4][2] = {{1, 0}, {2, 1}, {1, 2}, {0, 1}};
+        const int cornIJ[4][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}};
+        unsigned int nTouched = 0;
+        for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+            if (!touched[qi]) continue;
+            ++nTouched;
+            const Box &B = box[qi];
+            vector<vector<unsigned int>> kids;
+            kids.push_back(piece(B.x0, B.y0, B.h, 1, 1));
+            for (int k = 0; k < 4; ++k) {
+                if (keepSide[qi][k]) kids.push_back(piece(B.x0, B.y0, B.h, sideIJ[k][0], sideIJ[k][1]));
+                if (keepCorner[qi][k]) kids.push_back(piece(B.x0, B.y0, B.h, cornIJ[k][0], cornIJ[k][1]));
+            }
+            Quadrants[qi].updateSubElements(kids);
+        }
+        unsigned int added = 0;
+        for (auto &kv : grow) {
+            double x0 = kv.second.first[0], y0 = kv.second.first[1], h = kv.second.first[2];
+            vector<vector<unsigned int>> kids;
+            for (int k : kv.second.second) kids.push_back(piece(x0, y0, h, cornIJ[k][0], cornIJ[k][1]));
+            vector<unsigned int> pi = {pointIndex(x0, y0), pointIndex(x0 + h, y0),
+                                       pointIndex(x0 + h, y0 + h), pointIndex(x0, y0 + h)};
+            unsigned short lvl = Quadrants[0].getRefinementLevel();
+            for (unsigned int qi = 0; qi < box.size(); ++qi) {
+                if (std::fabs(box[qi].h - h) <= eps) { lvl = Quadrants[qi].getRefinementLevel(); break; }
+            }
+            Quadrant q(pi, lvl, (unsigned int)(Quadrants.size() + added));
+            q.updateSubElements(kids);
+            q.setWindingState(WindingState::Mixed);
+            Quadrants.push_back(q);
+            ++added;
+        }
+        rebuildEdgesAndLinks();
+
+        auto end_time = chrono::high_resolution_clock::now();
+        cout << "    * resolveSubcellCuts: " << nSepEdges << " separated edge(s), "
+             << nCut << " separated pinch(es), " << nJoin << " connected pinch(es)";
+        if (nConflict) cout << " (" << nConflict << " could not be connected)";
+        cout << ", " << nTouched << " cells split 3x3, " << added << " complement cells added";
+        if (nSkipped) cout << ", " << nSkipped << " vertices skipped (mixed cell sizes)";
         cout << ", " << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
              << " ms\n";
     }
@@ -4692,7 +4928,7 @@ vector<bool> keepQuad(Quadrants.size(), false);
             for (unsigned int e = 0; e < pi.size(); ++e) {
                 unsigned int a = pi[e];
                 unsigned int b = pi[(e + 1) % pi.size()];
-                QuadEdge ke(a, b, true);
+                QuadEdge ke(a, b);
                 auto it = newMapEdges.find(ke);
                 if (it == newMapEdges.end()) {
                     newMapEdges.emplace(ke, EdgeInfo(0, newIdx,

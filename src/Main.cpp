@@ -125,6 +125,9 @@ void endMsg(){
     cerr << "           at a vertex are separated (vertex sub-cell VF < -F) or\n";
     cerr << "           connected (>= -F) with the one-to-five split. Pinches\n";
     cerr << "           next to finer cells are skipped (and reported).\n";
+    cerr << "           3 = sub-cell rule of Theorem 4.1: also separate face\n";
+    cerr << "           neighbours whose shared edge has sub-cell VF < -F\n";
+    cerr << "           (cells split 3x3; same-size neighbourhoods only).\n";
     // ----- Modificado por Joaquin Fierro --------------
     cerr << "    -V t Tusqh volume-fraction threshold in [0,1]: keep the cells\n";
     cerr << "       whose volume fraction (average of generalized winding\n";
@@ -389,10 +392,10 @@ int main(int argc,char** argv){
                 break;
             case 'P':
                 pinchDetectionMode = (unsigned int)atoi(argv[i+1]);
-                if (pinchDetectionMode > 2) {
+                if (pinchDetectionMode > 3) {
                     cerr << "Warning: -P mode " << pinchDetectionMode
-                         << " not supported; clamping to 2\n";
-                    pinchDetectionMode = 2;
+                         << " not supported; clamping to 3\n";
+                    pinchDetectionMode = 3;
                 }
                 i++;
                 break;

@@ -401,6 +401,17 @@ namespace Clobscode
         // resolved the same way; conflicts default to separate.
         void resolvePinches(double joinThreshold);
 
+        // -P 3: the sub-cell rule of the paper's anti-aliasing proof
+        // (Theorem 4.1). Two face-neighbour cells are separated when
+        // their shared edge has sub-cell VF < joinThreshold, and two
+        // diagonal cells meeting at a vertex are connected only when the
+        // vertex sub-cell VF >= joinThreshold. Affected cells are split
+        // 3x3 (centre, 4 side pieces, 4 corner pieces): a separated edge
+        // drops both side pieces and the corner pieces at its ends; a
+        // separated pinch drops the corner pieces at the vertex; a
+        // connected pinch adds the complement corner pieces there.
+        void resolveSubcellCuts(double joinThreshold);
+
         virtual void detectFeatureQuadrants(Polyline &input);
 		
         virtual void linkElementsToNodes();

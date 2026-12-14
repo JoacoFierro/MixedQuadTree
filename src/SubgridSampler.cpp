@@ -204,10 +204,11 @@ namespace Clobscode
 
             // The quadrant's parent corners are at indices 0..3 of
             // getPointIndex(). Sub-elements may further split it. We
-            // approximate the perpendicular thickness by the distance
-            // from the edge midpoint to the centroid of the quadrant.
-            // For a convex quad this equals half the perpendicular
-            // extent up to O(h) error, which is good enough for VF.
+            // approximate the perpendicular thickness by twice the
+            // distance from the edge midpoint to the centroid of the
+            // quadrant, i.e. its full extent across the edge. The
+            // fictitious cell centred on the edge is then a whole grid
+            // cell (Tusqh Sec. 3.3, Fig. 8), not half of one.
             const Point3D& A = points[edge[0]].getPoint();
             const Point3D& B = points[edge[1]].getPoint();
             double mx = 0.5 * (A[0] + B[0]);
@@ -221,7 +222,7 @@ namespace Clobscode
             c /= static_cast<double>(pi.size());
 
             double proj = (c - edgeMid).Norm();
-            if (proj > 0.0) result.push_back(proj);
+            if (proj > 0.0) result.push_back(2.0 * proj);
         }
         return result;
     }
