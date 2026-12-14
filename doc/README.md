@@ -7,6 +7,7 @@ This directory contains the documentation for the
 
 | If you want to… | Read this |
 |-----------------|-----------|
+| See what `develop-integracion` adds over `fix/templates` (features, bugs, before/after examples, verification) | [`CAMBIOS_DEVELOP_INTEGRACION.md`](CAMBIOS_DEVELOP_INTEGRACION.md) |
 | Know the goal and final results | [`WORK_SUMMARY.md`](WORK_SUMMARY.md) |
 | Understand a specific bug and how it was fixed | [`BUGS_FOUND.md`](BUGS_FOUND.md) |
 | See what's still pending | [`FUTURE_WORK.md`](FUTURE_WORK.md) |
