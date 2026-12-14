@@ -412,6 +412,17 @@ namespace Clobscode
         // connected pinch adds the complement corner pieces there.
         void resolveSubcellCuts(double joinThreshold);
 
+        // Before -P resolves pinches / edges: where kept cells of
+        // different sizes meet at a vertex (hanging nodes) and something
+        // would be decided there (an empty neighbour square, or a vertex /
+        // edge sub-cell VF < joinThreshold at the finest local size),
+        // split the larger kept cells until all cells around the vertex
+        // have the same size. Children keep the parent's VF (the covered
+        // region does not change); sub-cell VFs of the new vertices and
+        // edges are sampled with s x s points. Returns the cells split.
+        unsigned int equalizeForSubcells(Polyline &input, double joinThreshold,
+                                         unsigned int s);
+
         virtual void detectFeatureQuadrants(Polyline &input);
 		
         virtual void linkElementsToNodes();

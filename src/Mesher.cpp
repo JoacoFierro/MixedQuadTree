@@ -131,6 +131,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, omaxrl, Aliasing);
+            if (mPinchMode > 0) {
+                equalizeForSubcells(input, subgridJoinThreshold, subgridSampleSize);
+            }
             if (mPinchMode == 3) {
                 resolveSubcellCuts(subgridJoinThreshold);
             } else if (mPinchMode > 0) {
@@ -380,6 +383,9 @@ namespace Clobscode
                                 subgridJoinThreshold,
                                 subgridMinComponentCells,
                                 name, rl, Aliasing);
+            if (mPinchMode > 0) {
+                equalizeForSubcells(input, subgridJoinThreshold, subgridSampleSize);
+            }
             if (mPinchMode == 3) {
                 resolveSubcellCuts(subgridJoinThreshold);
             } else if (mPinchMode > 0) {
@@ -3233,9 +3239,26 @@ namespace Clobscode
         // For each vertex of the quadtree, build the list of incident
         // edge lengths by scanning MapEdges. Then sample s x s points
         // in the fictitious square cell centered on the vertex.
+        // The fictitious cell has the side of the smallest kept cell that
+        // has the vertex as a corner. MapEdges may still hold the edges of
+        // refined ancestors, so its longest incident edge can be 2-4x the
+        // local grid size; it is only used for vertices no cell uses.
+        vector<double> minSide(points.size(), 0.0);
+        for (const auto &q : Quadrants) {
+            const auto &pi = q.getPointIndex();
+            double x0 = 1e300, x1 = -1e300;
+            for (unsigned int v : pi) {
+                x0 = std::min(x0, points[v].getPoint()[0]);
+                x1 = std::max(x1, points[v].getPoint()[0]);
+            }
+            for (unsigned int v : pi)
+                if (minSide[v] == 0.0 || x1 - x0 < minSide[v]) minSide[v] = x1 - x0;
+        }
         for (unsigned int vIdx = 0; vIdx < points.size(); ++vIdx) {
             vector<pair<unsigned int, double>> incident =
-                SubgridSampler::buildIncidentEdgeList(vIdx, MapEdges, points);
+                minSide[vIdx] > 0.0
+                    ? vector<pair<unsigned int, double>>{{vIdx, minSide[vIdx]}}
+                    : SubgridSampler::buildIncidentEdgeList(vIdx, MapEdges, points);
 
             SubgridSampler::Result r =
                 sampler.sampleVertex(points[vIdx].getPoint(), incident, input, s);
@@ -3851,6 +3874,214 @@ namespace Clobscode
     //--------------------------------------------------------------------------------
     //--------------------------------------------------------------------------------
 
+    unsigned int Mesher::equalizeForSubcells(Polyline &input, double joinThreshold,
+                                             unsigned int s)
+    {
+        auto start_time = chrono::high_resolution_clock::now();
+        typedef long long ll;
+        if (s < 1) s = 2;
+        unsigned int totalSplit = 0, iterations = 0, sampledVertices = 0;
+
+        // Average generalized winding number over s x s cell centres of a
+        // rectangle (same layout as SubgridSampler).
+        auto sampleRect = [&](double x0, double y0, double w, double h,
+                              vector<double> &wn) {
+            wn.clear();
+            for (unsigned int i = 0; i < s; ++i)
+                for (unsigned int j = 0; j < s; ++j)
+                    wn.push_back(input.generalizedWindingNumber(
+                        Point3D(x0 + (i + 0.5) * w / s, y0 + (j + 0.5) * h / s, 0.0)));
+            double sum = 0.0;
+            for (double v : wn) sum += v;
+            return wn.empty() ? 0.0 : sum / wn.size();
+        };
+
+        for (; iterations < 32; ++iterations) {
+            if (Quadrants.empty()) break;
+            struct Box { double x0, y0, h; };
+            vector<Box> box(Quadrants.size());
+            double hmin = std::numeric_limits<double>::max();
+            for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                double x0 = 1e300, y0 = 1e300, x1 = -1e300;
+                for (unsigned int v : Quadrants[qi].getPointIndex()) {
+                    const Point3D &p = points[v].getPoint();
+                    x0 = std::min(x0, p[0]); y0 = std::min(y0, p[1]);
+                    x1 = std::max(x1, p[0]);
+                }
+                box[qi] = {x0, y0, x1 - x0};
+                hmin = std::min(hmin, x1 - x0);
+            }
+            const double eps = hmin * 1e-6;
+            double ox = 1e300, oy = 1e300;
+            for (const Box &b : box) { ox = std::min(ox, b.x0); oy = std::min(oy, b.y0); }
+            // buckets of side hmin
+            map<pair<ll, ll>, vector<unsigned int>> bucket;
+            auto bi = [&](double x) { return (ll)std::floor((x - ox) / hmin + 1e-9); };
+            auto bj = [&](double y) { return (ll)std::floor((y - oy) / hmin + 1e-9); };
+            for (unsigned int qi = 0; qi < box.size(); ++qi) {
+                const Box &b = box[qi];
+                for (ll i = bi(b.x0); i < bi(b.x0 + b.h - eps) + 1; ++i)
+                    for (ll j = bj(b.y0); j < bj(b.y0 + b.h - eps) + 1; ++j)
+                        bucket[{i, j}].push_back(qi);
+            }
+            auto cellsIn = [&](double x0, double y0, double w, double h) {
+                set<unsigned int> out;
+                for (ll i = bi(x0); i <= bi(x0 + w); ++i)
+                    for (ll j = bj(y0); j <= bj(y0 + h); ++j) {
+                        auto it = bucket.find({i, j});
+                        if (it == bucket.end()) continue;
+                        for (unsigned int qi : it->second) {
+                            const Box &b = box[qi];
+                            if (b.x0 < x0 + w - eps && x0 < b.x0 + b.h - eps &&
+                                b.y0 < y0 + h - eps && y0 < b.y0 + b.h - eps) out.insert(qi);
+                        }
+                    }
+                return out;
+            };
+
+            set<unsigned int> vertices;
+            for (const auto &q : Quadrants)
+                for (unsigned int v : q.getPointIndex()) vertices.insert(v);
+
+            set<unsigned int> toSplit;
+            vector<double> wn;
+            for (unsigned int c : vertices) {
+                const double cx = points[c].getPoint()[0], cy = points[c].getPoint()[1];
+                set<unsigned int> touching = cellsIn(cx - eps * 10, cy - eps * 10, eps * 20, eps * 20);
+                if (touching.empty()) continue;
+                double h = 1e300, hmax = 0.0;
+                for (unsigned int qi : touching) { h = std::min(h, box[qi].h); hmax = std::max(hmax, box[qi].h); }
+                // smallest kept cell near the vertex sets the local size
+                for (int k = 0; k < 8; ++k) {
+                    double hh = h;
+                    for (unsigned int qi : cellsIn(cx - h, cy - h, 2 * h, 2 * h)) hh = std::min(hh, box[qi].h);
+                    if (hh >= h - eps) break;
+                    h = hh;
+                }
+                if (hmax <= h + eps) continue;              // all the same size
+                // slots of size h around the vertex
+                const double sx[4] = {cx - h, cx, cx, cx - h}, sy[4] = {cy - h, cy - h, cy, cy};
+                bool freeSlot[4], anyFree = false;
+                for (int k = 0; k < 4; ++k) {
+                    freeSlot[k] = cellsIn(sx[k], sy[k], h, h).empty();
+                    anyFree = anyFree || freeSlot[k];
+                }
+                bool relevant = anyFree;
+                if (!relevant) {
+                    bool interior = points[c].hasSubcellVolumeFraction() &&
+                                    points[c].getSubcellVolumeFraction() >= 1.0 - 1e-9;
+                    if (!interior) {
+                        ++sampledVertices;
+                        relevant = sampleRect(cx - h / 2, cy - h / 2, h, h, wn) < joinThreshold;
+                        // the four edges of length h leaving the vertex
+                        const double ex[4][4] = {{cx, cy - h, cx, cy}, {cx, cy, cx + h, cy},
+                                                 {cx, cy, cx, cy + h}, {cx - h, cy, cx, cy}};
+                        for (int k = 0; k < 4 && !relevant; ++k) {
+                            double mx = (ex[k][0] + ex[k][2]) / 2, my = (ex[k][1] + ex[k][3]) / 2;
+                            relevant = sampleRect(mx - h / 2, my - h / 2, h, h, wn) < joinThreshold;
+                        }
+                    }
+                }
+                if (!relevant) continue;
+                for (unsigned int qi : touching)
+                    if (box[qi].h > h + eps) toSplit.insert(qi);
+            }
+            if (toSplit.empty()) break;
+
+            // split: children keep the parent's VF and state
+            map<pair<ll, ll>, unsigned int> pointAt;
+            auto key = [&](double x, double y) {
+                return std::make_pair(std::llround(x / eps), std::llround(y / eps));
+            };
+            for (unsigned int i = 0; i < points.size(); ++i)
+                pointAt[key(points[i].getPoint()[0], points[i].getPoint()[1])] = i;
+            auto pointIndex = [&](double x, double y) {
+                auto k = key(x, y);
+                auto it = pointAt.find(k);
+                if (it != pointAt.end()) return it->second;
+                points.push_back(MeshPoint(Point3D(x, y, 0.0)));
+                pointAt[k] = points.size() - 1;
+                return (unsigned int)(points.size() - 1);
+            };
+            vector<Quadrant> next;
+            next.reserve(Quadrants.size() + 3 * toSplit.size());
+            set<unsigned int> newVerts;
+            set<pair<unsigned int, unsigned int>> newEdges;
+            vector<pair<unsigned int, double>> edgeSize;   // filled below
+            unsigned int nextId = 0;
+            for (const auto &q : Quadrants) nextId = std::max(nextId, q.getIndex() + 1);
+            for (unsigned int qi = 0; qi < Quadrants.size(); ++qi) {
+                if (!toSplit.count(qi)) { next.push_back(Quadrants[qi]); continue; }
+                const Quadrant &P = Quadrants[qi];
+                const Box &b = box[qi];
+                double hh = b.h / 2;
+                for (int cj = 0; cj < 2; ++cj)
+                    for (int ci = 0; ci < 2; ++ci) {
+                        double x0 = b.x0 + ci * hh, y0 = b.y0 + cj * hh;
+                        vector<unsigned int> pi = {pointIndex(x0, y0), pointIndex(x0 + hh, y0),
+                                                   pointIndex(x0 + hh, y0 + hh), pointIndex(x0, y0 + hh)};
+                        Quadrant ch(pi, P.getRefinementLevel() + 1, nextId++);
+                        vector<double> vf = {P.getVolumeFraction()};
+                        ch.computeVolumeFraction(vf);
+                        ch.setWindingState(P.getWindingState());
+                        ch.setOrigin(P.getOrigin());
+                        list<unsigned int> ie = P.getIntersectedEdges();
+                        ch.setIntersectedEdges(ie);
+                        next.push_back(ch);
+                        for (int k = 0; k < 4; ++k) {
+                            newVerts.insert(pi[k]);
+                            unsigned int a = pi[k], bb = pi[(k + 1) % 4];
+                            newEdges.insert({std::min(a, bb), std::max(a, bb)});
+                        }
+                    }
+            }
+            totalSplit += toSplit.size();
+            Quadrants = std::move(next);
+            rebuildEdgesAndLinks();
+
+            // sub-cell VFs of the vertices and edges of the new cells, with
+            // a fictitious cell the size of the (now smallest) incident cell
+            for (unsigned int v : newVerts) {
+                const double cx = points[v].getPoint()[0], cy = points[v].getPoint()[1];
+                double h = 1e300;
+                for (unsigned int qi : points[v].getElements()) {
+                    double x0 = 1e300, x1 = -1e300;
+                    for (unsigned int u : Quadrants[qi].getPointIndex()) {
+                        x0 = std::min(x0, points[u].getPoint()[0]);
+                        x1 = std::max(x1, points[u].getPoint()[0]);
+                    }
+                    h = std::min(h, x1 - x0);
+                }
+                if (h > 1e299) continue;
+                sampleRect(cx - h / 2, cy - h / 2, h, h, wn);
+                points[v].setSubcellSampleSize(s);
+                points[v].computeSubcellVolumeFraction(wn);
+                points[v].setSubcellIsInterior(points[v].getSubcellVolumeFraction() >= joinThreshold);
+            }
+            for (const auto &e : newEdges) {
+                const Point3D &A = points[e.first].getPoint(), &B = points[e.second].getPoint();
+                double len = std::max(std::fabs(A[0] - B[0]), std::fabs(A[1] - B[1]));
+                double mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+                EdgeSubcellVFData d;
+                d.volumeFraction = sampleRect(mx - len / 2, my - len / 2, len, len, wn);
+                d.windingNumbers = wn;
+                d.sampleSize = s;
+                d.isInterior = d.volumeFraction >= joinThreshold;
+                mEdgeSubcellVF[QuadEdge(e.first, e.second)] = d;
+            }
+        }
+
+        auto end_time = chrono::high_resolution_clock::now();
+        cout << "    * equalizeForSubcells: " << totalSplit << " cell(s) split in "
+             << iterations << " pass(es), " << sampledVertices << " mixed vertices sampled, "
+             << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
+             << " ms\n";
+        return totalSplit;
+    }
+
+    //--------------------------------------------------------------------------------
+    //--------------------------------------------------------------------------------
+
     void Mesher::resolveSubcellCuts(double joinThreshold)
     {
         auto start_time = chrono::high_resolution_clock::now();
@@ -3952,14 +4183,29 @@ namespace Clobscode
             for (unsigned int v : Quadrants[qi].getPointIndex()) corners[v].push_back(qi);
         }
         map<std::tuple<ll, ll, ll>, pair<std::array<double, 3>, set<int>>> grow;
-        unsigned int nCut = 0, nJoin = 0, nConflict = 0, nSkipped = 0;
+        unsigned int nCut = 0, nJoin = 0, nConflict = 0, nSkipped = 0, nUndecided = 0;
         for (auto &kv : corners) {
             unsigned int c = kv.first;
             double h = box[kv.second[0]].h;
             bool same = true;
             for (unsigned int qi : kv.second) same = same && std::fabs(box[qi].h - h) <= eps;
-            if (!same) { ++nSkipped; continue; }
             const double cx = points[c].getPoint()[0], cy = points[c].getPoint()[1];
+            // a skipped vertex is left undecided only if there is something
+            // to decide at it: an empty square of the local size around it,
+            // or a vertex sub-cell VF below the threshold
+            auto undecided = [&]() {
+                double hm = h;
+                for (unsigned int qi : kv.second) hm = std::min(hm, box[qi].h);
+                const double tx[4] = {cx - hm, cx, cx, cx - hm}, ty[4] = {cy - hm, cy - hm, cy, cy};
+                for (int k = 0; k < 4; ++k) {
+                    bool inside = tx[k] >= rx0 - eps && ty[k] >= ry0 - eps &&
+                                  tx[k] + hm <= rx1 + eps && ty[k] + hm <= ry1 + eps;
+                    if (inside && !occupied(tx[k], ty[k], hm)) return true;
+                }
+                return points[c].hasSubcellVolumeFraction() &&
+                       points[c].getSubcellVolumeFraction() < joinThreshold;
+            };
+            if (!same) { ++nSkipped; if (undecided()) ++nUndecided; continue; }
             // slots CCW: 0 SW, 1 SE, 2 NE, 3 NW (lower-left corners)
             const double sx[4] = {cx - h, cx, cx, cx - h}, sy[4] = {cy - h, cy - h, cy, cy};
             int cell[4]; bool freeSlot[4];
@@ -3974,7 +4220,7 @@ namespace Clobscode
                     freeSlot[s] = inside && !irregular;
                 }
             }
-            if (irregular) { ++nSkipped; continue; }
+            if (irregular) { ++nSkipped; if (undecided()) ++nUndecided; continue; }
             // edge e_s between slots s and s+1, other endpoint
             const double ox[4] = {cx, cx + h, cx, cx - h}, oy[4] = {cy - h, cy, cy + h, cy};
             bool sep[4];
@@ -4074,7 +4320,8 @@ namespace Clobscode
              << nCut << " separated pinch(es), " << nJoin << " connected pinch(es)";
         if (nConflict) cout << " (" << nConflict << " could not be connected)";
         cout << ", " << nTouched << " cells split 3x3, " << added << " complement cells added";
-        if (nSkipped) cout << ", " << nSkipped << " vertices skipped (mixed cell sizes)";
+        if (nSkipped) cout << ", " << nSkipped << " mixed-size vertices skipped ("
+                          << nUndecided << " with something left to decide)";
         cout << ", " << std::chrono::duration_cast<chrono::milliseconds>(end_time - start_time).count()
              << " ms\n";
     }
